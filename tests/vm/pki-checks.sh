@@ -37,7 +37,8 @@ Suites: trixie
 Components: main
 Signed-By: /usr/share/keyrings/havora-testing.asc
 S
-	echo 'Acquire::http::Proxy "http://10.91.0.20:3142";' >/etc/apt/apt.conf.d/90-e2e-proxy
+	# Proxy nur für den Rechner der Havora-Quelle (wie freehold-vm full/quelle.sh)
+	echo 'Acquire::http::Proxy::192.168.221.6 "http://10.91.0.20:3142";' >/etc/apt/apt.conf.d/90havora-testing-proxy
 	apt-get -o DPkg::Lock::Timeout=300 update -qq
 	apt-cache policy havora-identity havora-vault | grep -E '^havora|Kandidat|Candidate'
 	;;

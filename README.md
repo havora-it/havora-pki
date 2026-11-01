@@ -28,7 +28,7 @@ Erzeugt wird im tmpfs; weder der Wiederherstellungsschlüssel noch das Passwort 
 ```yaml
 domain:
   primary: firma.internal
-  mode: local                     # havora-core >= 0.19.0
+  mode: local                     # havora-core >= 0.20.0
   # internal_address: 192.168.10.5   # Standard: WireGuard-Adresse
 modules:
   optional: [pki]

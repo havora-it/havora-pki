@@ -78,7 +78,11 @@ sut "printf 'smtp_password: e2e-platzhalter-smtp\n' >/root/secrets.yaml && sed '
 check "Pakete: core, host, proxy, pki lokal gebaut; firewall, crowdsec, identity, vault aus havora-testing" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb havora-firewall havora-crowdsec havora-identity havora-vault dnsutils >/dev/null && dpkg-query -W 'havora-*'"
 sut "dpkg-query -W 'havora-*'" | sed 's/^/       Stand: /'
 check "step-ca aus der Test-Registry (unsigniert, nur E2E)" pc images
-[ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
+if [ "$failed" -ne 0 ]; then
+	echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"
+	[ "$keep" = --keep ] || { qm stop "$vmid" >/dev/null 2>&1; qm destroy "$vmid" --purge >/dev/null; echo "== VM $vmid gelöscht"; }
+	exit 1
+fi
 
 echo "== Einrichtung mit lokaler Domain"
 check "havora validate (lokale Domain, Hinweis auf havora-pki init)" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q 'havora-pki init'"
