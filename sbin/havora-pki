@@ -259,7 +259,13 @@ def verify_chain(root, intermediate):
 
 # --- Wiederherstellungsschlüssel (havora-core, ADR 0025) --------------------
 
+# Bibliothek von havora-core (Startprogramm havora: /usr/share/havora-core)
+CORE_LIB = os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core")
+
+
 def recovery_module():
+    if CORE_LIB not in sys.path:
+        sys.path.insert(0, CORE_LIB)
     try:
         from havora import recovery, recovery_cli
     except ImportError as e:

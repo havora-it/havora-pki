@@ -47,7 +47,7 @@ files:
   - template: ca.json.j2
     dest: "{{ home }}/ca/config/ca.json"
     owner: hv-pki
-    check: [python3, -m, json.tool, "{{ home }}/ca/config/ca.json"]
+    check: [python3, -m, json.tool, /srv/hv/pki/ca/config/ca.json]
     reload: [havora-pki-step-ca.service]
     restart: true
   - template: status.env.j2
