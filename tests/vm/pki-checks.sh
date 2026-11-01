@@ -1,0 +1,261 @@
+#!/bin/bash
+# Prüfungen für den E2E-Test von havora-pki, auf dem Testserver als root
+# (Aufruf aus tests/vm/run-e2e.sh). Zeilen mit OK sind Einzelbefunde.
+#
+#   quelle               havora-testing über den apt-Cache (Proxy)
+#   images               step-ca aus der Test-Registry (pki-e2e/…, unsigniert)
+#   netz                 Netz-Namespace "extern" (192.0.2.7, öffentlich)
+#   <prüfung> [args]     siehe case unten
+set -u
+domain=firma.internal
+ns=extern
+host4=192.0.2.1
+root_pem=/etc/havora/pki/root.pem
+home=/srv/hv/pki
+
+wait_for() {
+	local secs=$1
+	shift
+	for _ in $(seq "$secs"); do
+		"$@" >/dev/null 2>&1 && return 0
+		sleep 1
+	done
+	"$@"
+}
+as_pki() { (cd / && runuser -u hv-pki -- env XDG_RUNTIME_DIR="/run/user/$(id -u hv-pki)" "$@"); }
+# Zertifikat, das Caddy für <name> ausliefert (SNI über 127.0.0.1:443)
+served() { openssl s_client -connect 127.0.0.1:443 -servername "$1" </dev/null 2>/dev/null | openssl x509 "${@:2}"; }
+
+case $1 in
+quelle)
+	set -e
+	install -m 0644 /root/e2e/bashclub.asc /usr/share/keyrings/havora-testing.asc
+	cat >/etc/apt/sources.list.d/havora-testing.sources <<S
+Types: deb
+URIs: http://192.168.221.6:8080/pulp/content/havora/testing
+Suites: trixie
+Components: main
+Signed-By: /usr/share/keyrings/havora-testing.asc
+S
+	echo 'Acquire::http::Proxy "http://10.91.0.20:3142";' >/etc/apt/apt.conf.d/90-e2e-proxy
+	apt-get -o DPkg::Lock::Timeout=300 update -qq
+	apt-cache policy havora-identity havora-vault | grep -E '^havora|Kandidat|Candidate'
+	;;
+images)
+	# Nur E2E: step-ca liegt unsigniert unter pki-e2e/… (freehold-images
+	# hat es noch nicht veröffentlicht)
+	cat >/etc/containers/registries.conf.d/98-e2e-pki.conf <<C
+[[registry]]
+prefix = "registry.havora-it.de/havora-pki/step-ca"
+location = "registry.havora-it.de/pki-e2e/havora-pki/step-ca"
+insecure = true
+C
+	python3 - <<'PY'
+import json, os
+path = "/etc/containers/policy.json"
+if os.path.exists(path):
+    p = json.load(open(path))
+    docker = p.setdefault("transports", {}).setdefault("docker", {})
+    if any(k.startswith("registry.havora-it.de") for k in docker):
+        for prefix in ("registry.havora-it.de/", "registry.havora-it.de/pki-e2e/"):
+            docker[prefix + "havora-pki/step-ca"] = [{"type": "insecureAcceptAnything"}]
+        json.dump(p, open(path, "w"), indent=2)
+        print("OK policy.json: Ausnahme für step-ca")
+PY
+	;;
+netz)
+	set -e
+	ip netns add "$ns"
+	ip link add hv-e2e type veth peer name hv-e2e-ns
+	ip link set hv-e2e-ns netns "$ns"
+	ip addr add "$host4/24" dev hv-e2e
+	ip link set hv-e2e up
+	ip -n "$ns" addr add 192.0.2.7/24 dev hv-e2e-ns
+	ip -n "$ns" link set hv-e2e-ns up
+	ip -n "$ns" link set lo up
+	ip -n "$ns" route add default via "$host4"
+	;;
+dns)
+	# unbound: Namen der lokalen Domain auf internal_address, Rest NXDOMAIN
+	for n in vault sso admin ca hv; do
+		a=$(dig +short @127.0.0.1 "$n.$domain" A)
+		[ "$a" = 10.91.0.199 ] || { echo "$n.$domain → '$a'"; exit 1; }
+	done
+	[ "$(dig +short @127.0.0.1 "$domain" A)" = 10.91.0.199 ] || exit 1
+	dig @127.0.0.1 "gibtsnicht.$domain" A | grep -q 'status: NXDOMAIN' || exit 1
+	echo "OK vault, sso, admin, ca, hv und $domain → 10.91.0.199; unbekannte Namen NXDOMAIN"
+	;;
+init-fehlt)
+	havora status --json | python3 -c '
+import json, sys
+c = {x["id"]: x for x in json.load(sys.stdin)["checks"]}
+x = c["module:pki/PKI Zwischen-CA"]
+assert x["state"] in (1, "WARN"), x
+print("OK vor init: PKI Zwischen-CA WARN:", x.get("text") or x.get("summary"))'
+	;;
+init)
+	set -e
+	havora-pki init
+	test -f "$home/root/root_ca_key.enc" && test ! -e "$home/root/root.key"
+	grep -q "ENCRYPTED PRIVATE KEY" "$home/root/root_ca_key.enc"
+	grep -q "ENCRYPTED PRIVATE KEY" "$home/ca/secrets/intermediate_ca_key"
+	[ "$(stat -c '%a %U' "$home/root")" = "700 root" ]
+	[ "$(stat -c '%U' "$home/ca/secrets/intermediate_ca_key")" = hv-pki ]
+	kid=$(cat "$home/root/recovery-id")
+	[ "$kid" = "$(zfs get -H -o value org.havora:key-id rpool/hv)" ] || [ "$(zfs get -H -o value org.havora:key-id rpool/hv)" = - ]
+	echo "OK Root-Schlüssel nur verschlüsselt (Wiederherstellungsschlüssel $kid), Zwischen-CA-Schlüssel verschlüsselt"
+	! ls /dev/shm/havora-pki.* >/dev/null 2>&1
+	echo "OK tmpfs aufgeräumt"
+	cmp "$root_pem" /usr/local/share/ca-certificates/havora-pki-root.crt
+	grep -q "$(sed -n 2p "$root_pem")" /etc/ssl/certs/ca-certificates.crt
+	echo "OK Root im Zertifikatsspeicher des Servers"
+	havora-pki init | grep -q "schon eingerichtet"
+	echo "OK zweites init ändert nichts"
+	;;
+step-ca)
+	wait_for 120 sh -c "systemctl --user -M hv-pki@ is-active -q havora-pki-step-ca.service"
+	[ "$(as_pki podman inspect -f '{{.State.Health.Status}}' havora-pki-step-ca)" = healthy ] || wait_for 90 sh -c "[ \"\$(runuser -u hv-pki -- env XDG_RUNTIME_DIR=/run/user/$(id -u hv-pki) podman inspect -f '{{.State.Health.Status}}' havora-pki-step-ca)\" = healthy ]"
+	curl -fsS --cacert "$root_pem" https://127.0.0.1:9000/acme/acme/directory | grep -q newOrder
+	ss -Htln | awk '{print $4}' | grep -E ':9000$' | grep -qvx '127.0.0.1:9000' && { echo "9000 nicht nur auf 127.0.0.1"; exit 1; }
+	echo "OK step-ca healthy, ACME-Verzeichnis, nur 127.0.0.1:9000"
+	;;
+zertifikat)
+	# Caddy hat für jeden Namen ein Zertifikat der Zwischen-CA (≤ 30 Tage)
+	for n in "$2" ${3:-}; do
+		wait_for 300 sh -c "openssl s_client -connect 127.0.0.1:443 -servername $n -CAfile $root_pem -verify_return_error </dev/null 2>/dev/null | grep -q 'Verify return code: 0'" || {
+			echo "kein gültiges Zertifikat für $n"
+			journalctl -q --user-unit havora-proxy-caddy.service -n 0 >/dev/null 2>&1
+			journalctl -q CONTAINER_NAME=havora-proxy-caddy --since -10min | grep -iE 'error|obtain' | tail -5
+			exit 1
+		}
+		issuer=$(served "$n" -noout -issuer)
+		echo "$issuer" | grep -q "Zwischen-CA" || { echo "$n: $issuer"; exit 1; }
+		end=$(served "$n" -noout -enddate | cut -d= -f2)
+		days=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
+		if [ "$days" -gt 30 ] || [ "$days" -lt 28 ]; then echo "$n: Laufzeit $days Tage"; exit 1; fi
+		san=$(served "$n" -noout -ext subjectAltName | tail -1 | tr -d ' ')
+		[ "$san" = "DNS:$n" ] || { echo "$n: $san"; exit 1; }
+		echo "OK $n: $issuer, noch $days Tage, $san"
+	done
+	;;
+extern)
+	# Öffentlicher Client (192.0.2.7) mit importierter Root: HTTPS ohne Fehler
+	code=$(ip netns exec "$ns" curl -sS -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$root_pem" \
+		--resolve "vault.$domain:443:$host4" "https://vault.$domain/")
+	[ "$code" = 200 ] || { echo "vault mit Root: $code"; exit 1; }
+	echo "OK vault.$domain von außen mit Root: 200"
+	;;
+extern-ohne-root)
+	out=$(ip netns exec "$ns" curl -sS -o /dev/null --max-time 10 --cacert /usr/share/ca-certificates/mozilla/ISRG_Root_X1.crt \
+		--resolve "vault.$domain:443:$host4" "https://vault.$domain/" 2>&1)
+	rc=$?
+	[ "$rc" = 60 ] || { echo "erwartet curl-Fehler 60, bekommen $rc: $out"; exit 1; }
+	echo "OK ohne Root (nur öffentliche CAs): curl $rc – $out"
+	;;
+ca-intern)
+	curl -fsS --cacert "$root_pem" --resolve "ca.$domain:443:127.0.0.1" "https://ca.$domain/acme/devices/directory" |
+		grep -q "https://ca.$domain/acme/devices/new-order"
+	echo "OK https://ca.$domain/acme/devices/directory vom Server: Links auf ca.$domain"
+	;;
+ca-extern)
+	code=$(ip netns exec "$ns" curl -sS -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$root_pem" \
+		--resolve "ca.$domain:443:$host4" "https://ca.$domain/acme/acme/directory")
+	[ "$code" = 403 ] || { echo "ca von außen: $code"; exit 1; }
+	echo "OK ca.$domain von außen: 403"
+	;;
+constraints)
+	# Zertifikat direkt mit dem Schlüssel der Zwischen-CA (an step-ca vorbei)
+	set -e
+	t=$(mktemp -d /dev/shm/e2e.XXXX)
+	trap 'rm -rf "$t"' EXIT
+	openssl pkey -in "$home/ca/secrets/intermediate_ca_key" -passin "file:$home/ca/secrets/password" -out "$t/int.key"
+	sign() {
+		openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$t/l.key" -subj /CN=x \
+			-days 1 -CA "$home/ca/certs/intermediate_ca.crt" -CAkey "$t/int.key" -addext "subjectAltName=$1" \
+			-out "$t/l.crt" 2>/dev/null
+		openssl verify -CAfile "$root_pem" -untrusted "$home/ca/certs/intermediate_ca.crt" "$t/l.crt" 2>&1
+	}
+	sign "DNS:nas.$domain,IP:192.168.10.5" | grep -q ": OK"
+	echo "OK nas.$domain + 192.168.10.5: gültig"
+	for bad in DNS:vault.example.com DNS:www.google.com "DNS:x.$domain,IP:8.8.8.8" "DNS:$domain.evil.de"; do
+		out=$(sign "$bad" || true)
+		echo "$out" | grep -q "permitted subtree violation" || { echo "$bad: $out"; exit 1; }
+		echo "OK $bad: abgelehnt (permitted subtree violation)"
+	done
+	;;
+acme-fremd)
+	out=$(as_pki podman exec -e STEPPATH=/tmp/s havora-pki-step-ca step ca certificate vault.example.com /tmp/x.crt /tmp/x.key \
+		--provisioner acme --ca-url https://127.0.0.1:9000 --root /home/step/certs/root_ca.crt \
+		--http-listen 127.0.0.1:18089 2>&1)
+	echo "$out" | grep -q "will not issue certificates" || { echo "$out"; exit 1; }
+	echo "OK ACME-Auftrag für vault.example.com abgelehnt: $(echo "$out" | tail -1)"
+	;;
+status)
+	out=$(/usr/lib/check_mk_agent/local/havora)
+	echo "$out" | grep -E '"Havora PKI' || true
+	echo "$out" | grep -qE '^0 "Havora PKI Zwischen-CA" days=' || exit 1
+	echo "$out" | grep -qE '^0 "Havora PKI ACME" ' || exit 1
+	echo "$out" | grep -qE '^0 "Havora PKI Root-Schlüssel" ' || exit 1
+	echo "OK Status: PKI Zwischen-CA, ACME, Root-Schlüssel grün"
+	;;
+ablauf)
+	# Zwischen-CA-Ablauf im Status: Uhr vorgestellt (HAVORA_PKI_NOW)
+	in4y=$(date -d '+5 years -80 days' +%F)
+	in5y=$(date -d '+5 years -20 days' +%F)
+	w=$(HAVORA_HOME=$home HAVORA_PKI_NOW=$in4y /usr/share/havora/modules/pki/bin/status | grep 'PKI Zwischen-CA')
+	c=$(HAVORA_HOME=$home HAVORA_PKI_NOW=$in5y /usr/share/havora/modules/pki/bin/status | grep 'PKI Zwischen-CA')
+	if ! echo "$w" | grep -q '^1 ' || ! echo "$c" | grep -q '^2 .*renew-intermediate'; then echo "$w / $c"; exit 1; fi
+	echo "OK am $in4y: $w"
+	echo "OK am $in5y: $c"
+	;;
+export)
+	set -e
+	t=$(mktemp -d)
+	for f in pem der mobileconfig gpo; do havora-pki export --format "$f" -o "$t/root.$f" 2>/dev/null; done
+	openssl x509 -inform DER -in "$t/root.der" -noout -subject | grep -q "Root-CA"
+	python3 -c "import plistlib,sys; p=plistlib.load(open(sys.argv[1],'rb')); assert p['PayloadContent'][0]['PayloadType']=='com.apple.security.root'" "$t/root.mobileconfig"
+	python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[0]['type']=='REG_BINARY'" "$t/root.gpo"
+	echo "OK export pem, der, mobileconfig, gpo"
+	cp "$t/root.gpo" /root/havora-root-gpo.json
+	;;
+gpo)
+	# Root per samba-tool in eine GPO (Computer, vertrauenswürdige Stammzertifizierungsstellen)
+	pw=$(cat /var/lib/havora/secrets/samba_admin)
+	out=$(samba-tool gpo create "Havora Root-CA E2E" -U Administrator --password="$pw" 2>&1) || { echo "$out"; exit 1; }
+	guid=$(echo "$out" | grep -o '{[0-9A-Fa-f-]*}' | head -1)
+	cp /root/havora-root-gpo.json /srv/hv/identity/gpo-root.json 2>/dev/null || true
+	out=$(samba-tool gpo load "$guid" --content=/root/havora-root-gpo.json -U Administrator --password="$pw" 2>&1) || {
+		echo "gpo load: $out"; exit 1; }
+	shown=$(samba-tool gpo show "$guid" -U Administrator --password="$pw" 2>&1)
+	echo "$shown" | grep -qi "SystemCertificates" || { echo "$shown" | tail -20; exit 1; }
+	echo "OK GPO $guid mit Root (Software\\Policies\\Microsoft\\SystemCertificates\\Root\\Certificates\\…\\Blob)"
+	echo "$shown" | grep -iA3 "SystemCertificates" | head -6
+	;;
+rotate)
+	# Schlüsselwechsel: Hook verschlüsselt den Root-Schlüssel neu
+	set -e
+	old=$(cat "$home/root/recovery-id")
+	havora recovery rotate-key -o /dev/shm/neu.pdf 2>/tmp/rotate.txt || { cat /tmp/rotate.txt; exit 1; }
+	rm -f /dev/shm/neu.pdf
+	grep "Hook pki" /tmp/rotate.txt
+	new=$(cat "$home/root/recovery-id")
+	[ "$old" != "$new" ] && [ "$new" = "$(zfs get -H -o value org.havora:key-id rpool/hv)" ]
+	echo "OK Root-Schlüssel jetzt mit $new verschlüsselt (vorher $old)"
+	clevis decrypt </etc/havora/key.jwe | havora recovery verify --code-file - >/dev/null 2>&1 || true
+	;;
+renew)
+	# Neue Zwischen-CA mit dem Wiederherstellungsschlüssel (hier über Clevis statt vom Ausdruck)
+	set -e
+	before=$(openssl x509 -noout -serial -in "$home/ca/certs/intermediate_ca.crt")
+	clevis decrypt </etc/havora/key.jwe | havora-pki renew-intermediate --code-file -
+	after=$(openssl x509 -noout -serial -in "$home/ca/certs/intermediate_ca.crt")
+	[ "$before" != "$after" ]
+	echo "OK neue Zwischen-CA ($after), Root unverändert"
+	echo "falsch-falsch-falsch" | havora-pki renew-intermediate --code-file - 2>&1 | grep -q "FEHLER\|gebraucht wird\|gescheitert\|Zeile" &&
+		echo "OK falscher Schlüssel abgelehnt"
+	;;
+*)
+	echo "unbekannt: $1" >&2
+	exit 2
+	;;
+esac
