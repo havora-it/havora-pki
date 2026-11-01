@@ -58,7 +58,7 @@ havora-pki rewrap                 # nach rotate-key ohne Hook: alten Ausdruck ei
 ```sh
 havora-pki export --format gpo -o /root/havora-root.json
 samba-tool gpo create "Havora Root-CA" -U Administrator
-samba-tool gpo load <GPO-GUID> --content=/root/havora-root.json -U Administrator
+samba-tool gpo load <GPO-GUID> -U Administrator </root/havora-root.json   # samba-tool läuft im Container: Inhalt über stdin
 samba-tool gpo setlink <Domänen-DN> <GPO-GUID> -U Administrator
 ```
 

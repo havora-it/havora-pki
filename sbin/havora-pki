@@ -509,9 +509,10 @@ def cmd_export(args, home=HOME):
         data = mobileconfig(der, read_conf(), cert_info(crt)["fingerprint"]).encode()
     else:
         data = (json.dumps(gpo_json(der), indent=1) + "\n").encode()
-        print("Eintragen in eine GPO (auf dem Server, samba-tool von havora-identity):\n"
+        print("Eintragen in eine GPO (auf dem Server, samba-tool von havora-identity läuft im Container,\n"
+              "Inhalt deshalb über stdin):\n"
               "  samba-tool gpo create 'Havora Root-CA' -U Administrator\n"
-              "  samba-tool gpo load <GPO-GUID> --content=<diese Datei> -U Administrator\n"
+              "  samba-tool gpo load <GPO-GUID> -U Administrator < <diese Datei>\n"
               "  samba-tool gpo setlink <Domänen-DN> <GPO-GUID> -U Administrator", file=sys.stderr)
     if args.output and args.output != "-":
         Path(args.output).write_bytes(data)

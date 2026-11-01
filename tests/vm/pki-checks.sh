@@ -147,8 +147,11 @@ extern)
 	echo "OK vault.$domain von außen mit Root: 200"
 	;;
 extern-ohne-root)
+	# Client ohne die Root: nur eine öffentliche CA, leeres CApath (der
+	# Server selbst hat die Root in /etc/ssl/certs, curl nähme sie sonst dort)
+	mkdir -p /tmp/e2e-leer
 	out=$(ip netns exec "$ns" curl -sS -o /dev/null --max-time 10 --cacert /usr/share/ca-certificates/mozilla/ISRG_Root_X1.crt \
-		--resolve "vault.$domain:443:$host4" "https://vault.$domain/" 2>&1)
+		--capath /tmp/e2e-leer --resolve "vault.$domain:443:$host4" "https://vault.$domain/" 2>&1)
 	rc=$?
 	[ "$rc" = 60 ] || { echo "erwartet curl-Fehler 60, bekommen $rc: $out"; exit 1; }
 	echo "OK ohne Root (nur öffentliche CAs): curl $rc – $out"
@@ -185,11 +188,26 @@ constraints)
 	done
 	;;
 acme-fremd)
-	out=$(as_pki podman exec -e STEPPATH=/tmp/s havora-pki-step-ca step ca certificate vault.example.com /tmp/x.crt /tmp/x.key \
+	# podman exec in der Sitzung von hv-pki (runuser hat keine eigene cgroup)
+	out=$(systemd-run --user -M hv-pki@ --wait --pipe --quiet podman exec -e STEPPATH=/tmp/s havora-pki-step-ca step ca certificate vault.example.com /tmp/x.crt /tmp/x.key \
 		--provisioner acme --ca-url https://127.0.0.1:9000 --root /home/step/certs/root_ca.crt \
 		--http-listen 127.0.0.1:18089 2>&1)
 	echo "$out" | grep -q "will not issue certificates" || { echo "$out"; exit 1; }
 	echo "OK ACME-Auftrag für vault.example.com abgelehnt: $(echo "$out" | tail -1)"
+	;;
+gesund)
+	# Alle Container aktiv und healthy (nach dem Neustart starten Samba und
+	# Authelia langsam)
+	for _ in $(seq 42); do
+		havora status --json | python3 -c '
+import json, sys
+c = [x for x in json.load(sys.stdin)["containers"] if not x["oneshot"]]
+bad = [x["component"] for x in c if x["active_state"] != "active" or x["health"] not in ("healthy", None, "")]
+sys.exit(1 if bad else 0)' && { echo "OK alle Container healthy"; exit 0; }
+		sleep 10
+	done
+	havora status --json | python3 -c 'import json,sys; [print(x["component"], x["active_state"], x["health"]) for x in json.load(sys.stdin)["containers"]]'
+	exit 1
 	;;
 status)
 	out=$(/usr/lib/check_mk_agent/local/havora)
@@ -220,17 +238,21 @@ export)
 	cp "$t/root.gpo" /root/havora-root-gpo.json
 	;;
 gpo)
-	# Root per samba-tool in eine GPO (Computer, vertrauenswürdige Stammzertifizierungsstellen)
+	# Root per samba-tool in eine GPO (Computer, vertrauenswürdige
+	# Stammzertifizierungsstellen). samba-tool läuft im Container von
+	# havora-identity: Inhalt über stdin (--content wäre ein Pfad im Container)
 	pw=$(cat /var/lib/havora/secrets/samba_admin)
 	out=$(samba-tool gpo create "Havora Root-CA E2E" -U Administrator --password="$pw" 2>&1) || { echo "$out"; exit 1; }
 	guid=$(echo "$out" | grep -o '{[0-9A-Fa-f-]*}' | head -1)
-	cp /root/havora-root-gpo.json /srv/hv/identity/gpo-root.json 2>/dev/null || true
-	out=$(samba-tool gpo load "$guid" --content=/root/havora-root-gpo.json -U Administrator --password="$pw" 2>&1) || {
+	out=$(samba-tool gpo load "$guid" -U Administrator --password="$pw" </root/havora-root-gpo.json 2>&1) || {
 		echo "gpo load: $out"; exit 1; }
+	dn=$(echo "$domain" | sed 's/^/DC=ad,DC=/; s/\./,DC=/g')
+	samba-tool gpo setlink "$dn" "$guid" -U Administrator --password="$pw" >/dev/null 2>&1 || { echo "setlink $dn"; exit 1; }
 	shown=$(samba-tool gpo show "$guid" -U Administrator --password="$pw" 2>&1)
-	echo "$shown" | grep -qi "SystemCertificates" || { echo "$shown" | tail -20; exit 1; }
-	echo "OK GPO $guid mit Root (Software\\Policies\\Microsoft\\SystemCertificates\\Root\\Certificates\\…\\Blob)"
-	echo "$shown" | grep -iA3 "SystemCertificates" | head -6
+	echo "$shown" | grep -q 'SystemCertificates\\\\Root\\\\Certificates' || { echo "$shown" | tail -20; exit 1; }
+	pol=$(find /srv/hv/identity/lib/sysvol -ipath "*$guid*/Machine/Registry.pol" | head -1)
+	[ -s "$pol" ] || { echo "Registry.pol fehlt"; exit 1; }
+	echo "OK GPO $guid mit Root (SystemCertificates\\Root\\Certificates\\…\\Blob), verknüpft mit $dn, Registry.pol $(stat -c %s "$pol") Byte"
 	;;
 rotate)
 	# Schlüsselwechsel: Hook verschlüsselt den Root-Schlüssel neu
@@ -252,8 +274,14 @@ renew)
 	after=$(openssl x509 -noout -serial -in "$home/ca/certs/intermediate_ca.crt")
 	[ "$before" != "$after" ]
 	echo "OK neue Zwischen-CA ($after), Root unverändert"
-	echo "falsch-falsch-falsch" | havora-pki renew-intermediate --code-file - 2>&1 | grep -q "FEHLER\|gebraucht wird\|gescheitert\|Zeile" &&
-		echo "OK falscher Schlüssel abgelehnt"
+	# Falscher bzw. anderer Schlüssel: abgelehnt, Zwischen-CA unverändert
+	for wrong in falsch-falsch "$(openssl rand -hex 32)"; do
+		if out=$(echo "$wrong" | havora-pki renew-intermediate --code-file - 2>&1); then
+			echo "falscher Schlüssel angenommen: $out"; exit 1
+		fi
+		echo "OK falscher Schlüssel abgelehnt: $(echo "$out" | tail -1)"
+	done
+	[ "$after" = "$(openssl x509 -noout -serial -in "$home/ca/certs/intermediate_ca.crt")" ]
 	;;
 *)
 	echo "unbekannt: $1" >&2

@@ -96,7 +96,6 @@ check "Idempotenz: apply -n leer" idempotent
 check "Caddy: Zertifikate der eigenen CA für vault, sso" pc zertifikat "vault.$domain" "sso.$domain"
 check "Caddy: Zertifikate für admin, ca" pc zertifikat "admin.$domain" "ca.$domain"
 check "Samba, Authelia, SAMADCON healthy" healthy identity "samba authelia samadcon"
-check "Vaultwarden, Caddy, step-ca healthy" sh -c "$(command -v true) && true"
 check "Vaultwarden healthy" healthy vault vaultwarden
 check "Caddy healthy" healthy proxy caddy
 check "step-ca healthy" healthy pki step-ca
@@ -145,6 +144,7 @@ check "Vaultwarden nach Neustart aktiv" sut "timeout 420 sh -c 'until systemctl 
 check "Caddy nach Neustart aktiv" sut "timeout 300 sh -c 'until systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
 check "havora-pki-trust.service aktiv, Root im Speicher" sut "systemctl is-active -q havora-pki-trust.service && grep -q \"\$(sed -n 2p /etc/havora/pki/root.pem)\" /etc/ssl/certs/ca-certificates.crt"
 check "step-ca healthy" healthy pki step-ca
+check "Alle Container aktiv und healthy (≤ 7 min)" pc gesund
 check "Zertifikat für vault nach Neustart" pc zertifikat "vault.$domain"
 check "Aus dem internen Netz (10.91.0.1) mit Root: vault 200" vault_intern_200
 check "Status nach Neustart: PKI grün" pc status
