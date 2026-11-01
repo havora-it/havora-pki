@@ -1,0 +1,14 @@
+{#- Angaben für havora-pki init und renew-intermediate (ohne Secrets) -#}
+{%- set pki = config.pki -%}
+{%- set primary = config.domain.primary -%}
+{%- set ns = namespace(domains=[primary]) -%}
+{%- set realm = (config.identity | default({})).realm | default("ad." ~ primary) -%}
+{%- if not realm.lower().endswith("." ~ primary) -%}{%- set ns.domains = ns.domains + [realm.lower()] -%}{%- endif -%}
+{%- for d in pki.domains if d not in ns.domains -%}{%- set ns.domains = ns.domains + [d] -%}{%- endfor -%}
+{{ {
+  "organization": pki.organization | default(config.customer.legal.company),
+  "domains": ns.domains,
+  "root_days": 5479,
+  "intermediate_days": 1826,
+  "ca_host": hostname("ca"),
+} | tojson(indent=2) }}

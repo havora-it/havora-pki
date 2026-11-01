@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "pki": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "description": "Eigene Zertifizierungsstelle (havora-pki, step-ca, ADR 0027): ACME-Server für havora-proxy (proxy.acme.ca: pki) und Geräte im internen Netz unter ca.<domain>. Pflicht bei domain.mode local. Root-CA 15 Jahre, Schlüssel nur verschlüsselt mit dem Wiederherstellungsschlüssel; Zwischen-CA 5 Jahre mit Name Constraints. Einrichten: havora-pki init",
+      "properties": {
+        "organization": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Name in Root- und Zwischen-CA (O, CN „<Name> Root-CA“); Standard: customer.legal.company"
+        },
+        "domains": {
+          "type": "array",
+          "uniqueItems": true,
+          "default": [],
+          "items": {"$ref": "#/$defs/fqdn"},
+          "description": "Weitere Domains, für die die CA ausstellen darf (Name Constraints der Zwischen-CA, mit allen Unterdomains). Immer dabei: domain.primary und der Realm des AD, falls er nicht darunter liegt. Gilt erst mit einer neuen Zwischen-CA (havora-pki renew-intermediate)"
+        },
+        "server_lifetime": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*[hd]$",
+          "default": "30d",
+          "description": "Laufzeit der Zertifikate für havora-proxy und Server im internen Netz (ACME-Provisioner acme, Standard 30d, höchstens 397d); Erneuerung automatisch"
+        },
+        "device_lifetime": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*[hd]$",
+          "default": "365d",
+          "description": "Laufzeit der Zertifikate für Geräte (ACME-Provisioner devices, z. B. Drucker, NAS; Standard 365d). Apple nimmt TLS-Serverzertifikate mit mehr als 825 Tagen nicht an; validate begrenzt auf 825d"
+        }
+      }
+    }
+  }
+}
