@@ -1,0 +1,3 @@
+module/* usr/share/havora/modules/pki
+sbin/havora-pki usr/sbin
+share/recovery-rotate.d/pki usr/lib/havora/recovery-rotate.d

@@ -1,0 +1,14 @@
+[Unit]
+Description=Havora: Root der eigenen CA im Zertifikatsspeicher des Servers
+Documentation=man:havora-pki(8)
+# Root liegt in rpool/hv (nach dem Entsperren)
+After=havora-unlock.service local-fs.target
+ConditionPathExists=/srv/hv/pki/ca/certs/root_ca.crt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/havora-pki trust
+
+[Install]
+WantedBy=multi-user.target
