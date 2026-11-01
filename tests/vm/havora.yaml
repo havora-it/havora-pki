@@ -1,6 +1,6 @@
 # E2E havora-pki (tests/vm/run-e2e.sh): lokale Domain firma.internal,
 # Minimalausstattung (host, firewall, crowdsec, identity, proxy) plus vault,
-# Zertifikate von der eigenen CA (step-ca). Test-SMTP auf wg0.
+# Zertifikate von der eigenen CA (step-ca), auch LDAPS des DC. Test-SMTP auf wg0.
 schema_version: 1
 customer:
   id: e2e-pki
@@ -10,7 +10,10 @@ customer:
 domain:
   primary: firma.internal
   mode: local
-  internal_address: 10.91.0.199
+  # erste eigene Adresse in access.internal_networks (10.91.0.199)
+  internal_address: lan
+# Pflicht und Standard bei local; ausdrücklich, wie es havora-einrichten schreibt
+certificates: pki
 server: {provider: generic, ptr: {managed: false}}
 storage:
   pool: rpool
@@ -36,7 +39,6 @@ users:
   - {username: admin.test, given_name: Admin, surname: Test, admin: true}
 modules: {optional: [pki]}
 backup: {zsync: {enabled: false}}
-identity: {certificates: internal-ca}
 smtp:
   host: 10.77.0.1
   port: 1025

@@ -24,9 +24,15 @@ secrets:
   # Passwort des Schlüssels der Zwischen-CA (step-ca --password-file)
   - {name: pki_password, type: token}
 healthchecks: [havora-pki-step-ca]
+# Abweichende Root auf dem Server (pki.root_fingerprint): FEHLER, apply
+# ändert dann nichts
+checks:
+  - run: bin/check-root
+    path: pki/root_fingerprint
+    when: "config.pki.root_fingerprint is defined"
 status_checks:
-  # Zwischen-CA (Ablauf), ACME erreichbar, Root-Schlüssel mit dem heutigen
-  # Wiederherstellungsschlüssel verschlüsselt
+  # Root wie in der Antwortdatei, Zwischen-CA (Ablauf), ACME erreichbar,
+  # Root-Schlüssel mit dem heutigen Wiederherstellungsschlüssel verschlüsselt
   - run: bin/status
 notices:
   - when: "not exists(home ~ '/ca/certs/intermediate_ca.crt')"

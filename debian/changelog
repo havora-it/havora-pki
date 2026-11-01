@@ -5,7 +5,12 @@ havora-pki (0.1.0) unstable; urgency=medium
     nur 127.0.0.1:9000. ACME-Provisioner acme (Server, 30d) und
     devices (Geräte, 365d), nur HTTP-01; Richtlinie von step-ca und
     Name Constraints der Zwischen-CA auf die Domains des Kunden und interne
-    Adressen (Loopback, RFC 1918, ULA).
+    Adressen (Loopback, RFC 1918, ULA), auch in der Root (Entscheidung
+    2026-11-01).
+  * pki.root_fingerprint: validate und apply weisen eine abweichende Root
+    zurück (bin/check-root), havora status meldet CRIT (PKI Root), WARN
+    ohne Eintrag; init legt bei eingetragenem Fingerabdruck keine neue
+    Root an und gibt nach der Einrichtung den Eintrag aus.
   * havora-pki init: Root-CA (15 Jahre) und Zwischen-CA (5 Jahre) im
     tmpfs, Root-Schlüssel nur verschlüsselt mit dem
     Wiederherstellungsschlüssel (ADR 0025, über Clevis bzw. --key-file),
@@ -18,7 +23,8 @@ havora-pki (0.1.0) unstable; urgency=medium
     /etc/havora/pki/root.pem; Container, die das Bundle einbinden, werden
     danach neu gestartet.
   * ca.<domain> über havora-proxy nur intern (ACME für Geräte).
-  * havora status: PKI Zwischen-CA (WARN ab 90, CRIT ab 30 Tagen vor Ablauf),
+  * havora status: PKI Root, PKI Zwischen-CA (WARN ab 90, CRIT ab 30 Tagen
+    vor Ablauf),
     PKI ACME, PKI Root-Schlüssel.
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 19:00:00 +0100

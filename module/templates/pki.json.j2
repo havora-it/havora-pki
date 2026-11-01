@@ -11,4 +11,5 @@
   "root_days": 5479,
   "intermediate_days": 1826,
   "ca_host": hostname("ca"),
+  "root_fingerprint": (pki.root_fingerprint | default("")) | replace(":", "") | lower,
 } | tojson(indent=2) }}

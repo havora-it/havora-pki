@@ -93,6 +93,9 @@ def test_schema_valid_and_defaults():
     assert not list(v.iter_errors({"domains": ["intern.firma.de"], "server_lifetime": "30d"}))
     assert list(v.iter_errors({"domains": ["Firma.local!"]}))
     assert list(v.iter_errors({"server_lifetime": "30"}))
+    assert not list(v.iter_errors({"root_fingerprint": "ab" * 32}))
+    assert not list(v.iter_errors({"root_fingerprint": ":".join(["AB"] * 32)}))
+    assert list(v.iter_errors({"root_fingerprint": "ab" * 31}))
     cfg = config()
     assert cfg["pki"]["server_lifetime"] == "30d" and cfg["pki"]["device_lifetime"] == "365d"
 
@@ -100,7 +103,10 @@ def test_schema_valid_and_defaults():
 def test_pki_json():
     data = json.loads(render("pki.json.j2"))
     assert data == {"organization": "Muster & Söhne GmbH", "domains": ["firma.internal"], "root_days": 5479,
-                    "intermediate_days": 1826, "ca_host": "ca.firma.internal"}
+                    "intermediate_days": 1826, "ca_host": "ca.firma.internal", "root_fingerprint": ""}
+    fp = "AB:" * 31 + "CD"
+    assert json.loads(render("pki.json.j2", config(root_fingerprint=fp)))["root_fingerprint"] == "ab" * 31 + "cd"
+    assert "ROOT_FINGERPRINT=" + "ab" * 31 + "cd" in render("status.env.j2", config(root_fingerprint=fp))
     # Realm außerhalb und weitere Domains
     cfg = config(domains=["intern.firma.de", "firma.internal"], organization="Firma")
     cfg["identity"]["realm"] = "AD.FIRMA.LAN"
@@ -154,3 +160,9 @@ def test_quadlet_rules():
     assert "PublishPort" not in text
     assert "Network=host" in text
     assert "ConditionPathExists=%h/ca/certs/intermediate_ca.crt" in text
+
+
+def test_check_root_contract():
+    entry = META["checks"][0]
+    assert entry["run"] == "bin/check-root" and entry["path"] == "pki/root_fingerprint"
+    assert (MODULE / entry["run"]).stat().st_mode & 0o111

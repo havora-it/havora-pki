@@ -84,7 +84,10 @@ dns)
 	done
 	[ "$(dig +short @127.0.0.1 "$domain" A)" = 10.91.0.199 ] || exit 1
 	dig @127.0.0.1 "gibtsnicht.$domain" A | grep -q 'status: NXDOMAIN' || exit 1
-	echo "OK vault, sso, admin, ca, hv und $domain → 10.91.0.199; unbekannte Namen NXDOMAIN"
+	[ "$(dig +short @127.0.0.1 "dc.ad.$domain" A)" = 10.91.0.199 ] || { echo "dc.ad.$domain"; exit 1; }
+	# AD-Zone weiter beim DC (Stub-Zone von havora-identity)
+	dig +short @127.0.0.1 "_ldap._tcp.ad.$domain" SRV | grep -q "dc.ad.$domain" || { echo "SRV _ldap._tcp fehlt"; exit 1; }
+	echo "OK vault, sso, admin, ca, hv, $domain und dc.ad.$domain → 10.91.0.199 (internal_address lan); unbekannte Namen NXDOMAIN; AD-Zone über den DC (SRV)"
 	;;
 init-fehlt)
 	havora status --json | python3 -c '
@@ -209,13 +212,65 @@ sys.exit(1 if bad else 0)' && { echo "OK alle Container healthy"; exit 0; }
 	havora status --json | python3 -c 'import json,sys; [print(x["component"], x["active_state"], x["health"]) for x in json.load(sys.stdin)["containers"]]'
 	exit 1
 	;;
+root-nc)
+	nc=$(openssl x509 -noout -ext nameConstraints -in "$root_pem")
+	if ! echo "$nc" | grep -q critical || ! echo "$nc" | grep -q "DNS:$domain"; then echo "$nc"; exit 1; fi
+	echo "OK Root mit Name Constraints: $(echo "$nc" | grep -c 'DNS:\|IP:') Einträge, kritisch"
+	;;
+ldaps)
+	# LDAPS des DC mit dem Zertifikat der eigenen CA (havora-identity certsync)
+	systemctl start havora-identity-certsync.service
+	tls=/srv/hv/identity/lib/private/tls
+	wait_for 300 sh -c "systemctl start havora-identity-certsync.service; openssl x509 -noout -issuer -in $tls/cert.pem | grep -q Zwischen-CA"
+	cmp "$tls/ca.pem" "$root_pem"
+	[ "$(stat -c %a "$tls/key.pem")" = 600 ]
+	out=$(wait_for 60 sh -c "openssl s_client -connect 127.0.0.1:636 -servername dc.ad.$domain -CAfile $root_pem -verify_return_error -verify_hostname dc.ad.$domain </dev/null 2>/dev/null | grep -q 'Verify return code: 0'" && echo ok)
+	[ "$out" = ok ] || { openssl s_client -connect 127.0.0.1:636 -CAfile "$root_pem" </dev/null 2>&1 | grep -E 'issuer|Verify' | head -5; exit 1; }
+	issuer=$(openssl s_client -connect 127.0.0.1:636 </dev/null 2>/dev/null | openssl x509 -noout -issuer)
+	echo "OK LDAPS 636: dc.ad.$domain, $issuer, gegen die Root geprüft"
+	test -f "$tls/samba-selbstsigniert/cert.pem" && echo "OK selbst signiertes Original gesichert"
+	;;
+fingerabdruck)
+	# pki.root_fingerprint: richtig → PKI Root OK; falsch → validate FEHLER, status CRIT
+	set -e
+	fp=$(openssl x509 -noout -fingerprint -sha256 -in "$root_pem" | cut -d= -f2)
+	cp /var/lib/havora/havora.yaml /root/havora.yaml.vorher
+	setfp() { python3 - "$1" <<'PY'
+import sys, yaml
+p = "/var/lib/havora/havora.yaml"
+d = yaml.safe_load(open(p))
+d.setdefault("pki", {})["root_fingerprint"] = sys.argv[1]
+open(p, "w").write(yaml.safe_dump(d, allow_unicode=True, sort_keys=False))
+PY
+	}
+	/usr/lib/check_mk_agent/local/havora | grep -q '^1 "Havora PKI Root" .*pki.root_fingerprint' || { echo "ohne Eintrag kein WARN"; exit 1; }
+	echo "OK ohne Eintrag: PKI Root WARN mit Fingerabdruck zum Eintragen"
+	setfp "$fp"
+	havora apply >/dev/null
+	/usr/lib/check_mk_agent/local/havora | grep -q '^0 "Havora PKI Root" ' || exit 1
+	echo "OK pki.root_fingerprint eingetragen: PKI Root OK"
+	setfp "$(printf 'ab%.0s' $(seq 32))"
+	if havora validate >/tmp/v.txt 2>&1; then echo "validate nahm abweichende Root an"; exit 1; fi
+	grep -q "FEHLER pki/root_fingerprint: Root-CA auf dem Server" /tmp/v.txt || { cat /tmp/v.txt; exit 1; }
+	if havora apply >/tmp/a.txt 2>&1; then echo "apply lief trotz abweichender Root"; exit 1; fi
+	echo "OK abweichende Root: validate und apply FEHLER ($(grep -m1 'pki/root_fingerprint' /tmp/v.txt | cut -c1-90)…)"
+	havora apply -n >/dev/null 2>&1 || true
+	sed -i "s/^ROOT_FINGERPRINT=.*/ROOT_FINGERPRINT=$(printf 'ab%.0s' $(seq 32))/" "$home/status.env"
+	/usr/lib/check_mk_agent/local/havora | grep -q '^2 "Havora PKI Root" ' || exit 1
+	echo "OK status: PKI Root CRIT bei Abweichung"
+	setfp "$fp"
+	havora apply >/dev/null
+	/usr/lib/check_mk_agent/local/havora | grep -q '^0 "Havora PKI Root" '
+	echo "OK wieder richtig eingetragen: apply, PKI Root OK"
+	;;
 status)
 	out=$(/usr/lib/check_mk_agent/local/havora)
 	echo "$out" | grep -E '"Havora PKI' || true
 	echo "$out" | grep -qE '^0 "Havora PKI Zwischen-CA" days=' || exit 1
 	echo "$out" | grep -qE '^0 "Havora PKI ACME" ' || exit 1
 	echo "$out" | grep -qE '^0 "Havora PKI Root-Schlüssel" ' || exit 1
-	echo "OK Status: PKI Zwischen-CA, ACME, Root-Schlüssel grün"
+	echo "$out" | grep -qE '^0 "Havora PKI Root" ' || exit 1
+	echo "OK Status: PKI Root, Zwischen-CA, ACME, Root-Schlüssel grün"
 	;;
 ablauf)
 	# Zwischen-CA-Ablauf im Status: Uhr vorgestellt (HAVORA_PKI_NOW)

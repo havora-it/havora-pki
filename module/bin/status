@@ -1,8 +1,10 @@
 #!/usr/bin/python3 -I
-"""Dienste „PKI Zwischen-CA“, „PKI ACME“ und „PKI Root-Schlüssel“ für havora
+"""Dienste „PKI Root“, „PKI Zwischen-CA“, „PKI ACME“ und „PKI Root-Schlüssel“ für havora
 status (module.yaml: status_checks). Ausgabe im Format des Checkmk-Local-
 Checks ohne Präfix; nur lesend, läuft als root.
 
+PKI Root: wie pki.root_fingerprint in der Antwortdatei (CRIT bei Abweichung,
+WARN ohne Eintrag).
 PKI Zwischen-CA: Ablauf (WARN 90, CRIT 30 Tage vorher; erneuern mit
 havora-pki renew-intermediate), WARN, solange havora-pki init fehlt.
 PKI ACME: Verzeichnis von step-ca über 127.0.0.1:9000, Zertifikat gegen die
@@ -53,6 +55,27 @@ def settings():
         if sep and not key.startswith("#"):
             values[key.strip()] = value.strip()
     return values
+
+
+def fingerprint(path):
+    out = subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256", "-in", str(path)],
+                         capture_output=True, text=True, timeout=10, check=True).stdout
+    return out.strip().split("=", 1)[1].replace(":", "").lower()
+
+
+def root():
+    """Root wie in der Antwortdatei (pki.root_fingerprint): CRIT bei Abweichung, WARN ohne Eintrag."""
+    crt = HOME / "ca/certs/root_ca.crt"
+    if not crt.exists():
+        return None
+    actual = fingerprint(crt)
+    wanted = settings().get("ROOT_FINGERPRINT", "")
+    if not wanted:
+        return WARN, f"Fingerabdruck nicht in der Antwortdatei: pki.root_fingerprint: {actual}"
+    if wanted != actual:
+        return CRIT, (f"Root auf dem Server {actual[:16]}… weicht von der Antwortdatei {wanted[:16]}… ab: "
+                      "Geräte vertrauen ihr nicht; Backup zurückspielen oder Antwortdatei und Verteilung ändern")
+    return OK, f"wie in der Antwortdatei (SHA-256 {actual[:16]}…)"
 
 
 def intermediate():
@@ -129,6 +152,7 @@ def check(name, fn):
 
 
 def main():
+    check("PKI Root", root)
     check("PKI Zwischen-CA", intermediate)
     check("PKI ACME", acme)
     check("PKI Root-Schlüssel", root_key)

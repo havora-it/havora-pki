@@ -168,6 +168,52 @@ def test_name_constraints(pki, fake_recovery, tmp_path):
     assert bad.returncode != 0
 
 
+def test_root_name_constraints(pki, fake_recovery, tmp_path):
+    """Auch eine neue Zwischen-CA ohne Beschränkung, signiert mit dem Root-Schlüssel, gilt nur für die Domains."""
+    pki.main(["init"])
+    text = subprocess.run(["openssl", "x509", "-noout", "-ext", "nameConstraints", "-in",
+                           str(pki.home / pki.ROOT_CRT)], capture_output=True, text=True, check=True).stdout
+    assert "DNS:firma.internal" in text and "critical" in text
+    root_key = tmp_path / "root.key"
+    pki.decrypt_root_key(pki.home, KEY_A, str(root_key))
+    t = tmp_path
+    (t / "ext.cnf").write_text("[req]\ndistinguished_name = dn\n[dn]\n[int]\nbasicConstraints = critical,CA:TRUE\n"
+                               "keyUsage = critical,keyCertSign\n")
+    run = lambda *a: subprocess.run(list(a), check=True, capture_output=True)  # noqa: E731
+    run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+        "-keyout", str(t / "rogue.key"), "-subj", "/CN=rogue", "-config", str(t / "ext.cnf"), "-out", str(t / "r.csr"))
+    run("openssl", "x509", "-req", "-in", str(t / "r.csr"), "-CA", str(pki.home / pki.ROOT_CRT), "-CAkey",
+        str(root_key), "-days", "1", "-extfile", str(t / "ext.cnf"), "-extensions", "int", "-out", str(t / "rogue.crt"))
+    run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout",
+        str(t / "l.key"), "-subj", "/CN=x", "-days", "1", "-CA", str(t / "rogue.crt"), "-CAkey", str(t / "rogue.key"),
+        "-addext", "subjectAltName=DNS:www.example.com", "-out", str(t / "l.crt"))
+    out = subprocess.run(["openssl", "verify", "-CAfile", str(pki.home / pki.ROOT_CRT), "-untrusted",
+                          str(t / "rogue.crt"), str(t / "l.crt")], capture_output=True, text=True)
+    assert out.returncode != 0 and "permitted subtree violation" in out.stdout + out.stderr
+
+
+def test_init_root_fingerprint(pki, fake_recovery, capsys):
+    """Eingetragene Root: init legt keine neue an und weist eine abweichende ab."""
+    conf = json.loads(pki.CONF.read_text())
+    conf["root_fingerprint"] = "ab" * 32
+    pki.CONF.write_text(json.dumps(conf))
+    assert pki.main(["init"]) == 1
+    assert "Backup" in capsys.readouterr().err and not (pki.home / pki.ROOT_CRT).exists()
+    del conf["root_fingerprint"]
+    pki.CONF.write_text(json.dumps(conf))
+    assert pki.main(["init"]) == 0
+    out = capsys.readouterr().out
+    fp = pki.cert_info(pki.home / pki.ROOT_CRT)["fingerprint"]
+    assert f"root_fingerprint: {fp}" in out
+    conf["root_fingerprint"] = ":".join(fp[i:i + 2].upper() for i in range(0, 64, 2))
+    pki.CONF.write_text(json.dumps(conf))
+    assert pki.main(["init"]) == 0
+    conf["root_fingerprint"] = "ab" * 32
+    pki.CONF.write_text(json.dumps(conf))
+    assert pki.main(["init"]) == 1
+    assert "weicht" in capsys.readouterr().err
+
+
 def test_root_key_needs_recovery_key(pki, fake_recovery, tmp_path):
     pki.main(["init"])
     out = tmp_path / "r.key"

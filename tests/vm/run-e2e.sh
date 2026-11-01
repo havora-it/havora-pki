@@ -95,6 +95,9 @@ check "havora apply nach init" sut "havora apply"
 check "Idempotenz: apply -n leer" idempotent
 check "Caddy: Zertifikate der eigenen CA für vault, sso" pc zertifikat "vault.$domain" "sso.$domain"
 check "Caddy: Zertifikate für admin, ca" pc zertifikat "admin.$domain" "ca.$domain"
+check "Root mit Name Constraints" pc root-nc
+check "Caddy: Zertifikat für dc.ad.$domain (LDAPS)" pc zertifikat "dc.ad.$domain"
+check "LDAPS des DC mit Zertifikat der eigenen CA (certsync)" pc ldaps
 check "Samba, Authelia, SAMADCON healthy" healthy identity "samba authelia samadcon"
 check "Vaultwarden healthy" healthy vault vaultwarden
 check "Caddy healthy" healthy proxy caddy
@@ -122,6 +125,7 @@ check "Zwischen-CA: fremde Domains und öffentliche IPs scheitern an den Name Co
 check "step-ca: ACME-Auftrag für fremde Domain abgelehnt" pc acme-fremd
 
 echo "== Status, Export, GPO"
+check "pki.root_fingerprint: fehlt WARN, richtig OK, abweichend FEHLER/CRIT" pc fingerabdruck
 check "Status: PKI grün (Checkmk)" pc status
 check "Status: Ablauf der Zwischen-CA (WARN 90, CRIT 30 Tage vorher)" pc ablauf
 check "Export pem, der, mobileconfig, gpo" pc export
@@ -146,6 +150,7 @@ check "havora-pki-trust.service aktiv, Root im Speicher" sut "systemctl is-activ
 check "step-ca healthy" healthy pki step-ca
 check "Alle Container aktiv und healthy (≤ 7 min)" pc gesund
 check "Zertifikat für vault nach Neustart" pc zertifikat "vault.$domain"
+check "LDAPS nach Neustart" pc ldaps
 check "Aus dem internen Netz (10.91.0.1) mit Root: vault 200" vault_intern_200
 check "Status nach Neustart: PKI grün" pc status
 check "apply -n nach Neustart leer" idempotent

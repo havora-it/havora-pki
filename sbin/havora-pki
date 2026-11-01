@@ -184,6 +184,10 @@ def extensions(conf):
             "basicConstraints = critical,CA:TRUE\n"
             "keyUsage = critical,keyCertSign,cRLSign\n"
             "subjectKeyIdentifier = hash\n"
+            # Auch die Root beschränkt (Entscheidung 2026-11-01): Selbst eine
+            # mit ihrem Schlüssel neu ausgestellte Zwischen-CA ohne
+            # Beschränkung gilt nur für die Domains des Kunden
+            "nameConstraints = critical,@nc\n"
             "[intermediate]\n"
             "basicConstraints = critical,CA:TRUE,pathlen:0\n"
             "keyUsage = critical,digitalSignature,keyCertSign,cRLSign\n"
@@ -300,12 +304,25 @@ def initialized(home=HOME):
     return (home / INT_CRT).exists() and (home / ROOT_KEY).exists()
 
 
+def expected_fingerprint(conf):
+    return (conf.get("root_fingerprint") or "").replace(":", "").lower()
+
+
 def cmd_init(args, home=HOME):
     conf = read_conf()
+    wanted = expected_fingerprint(conf)
     if initialized(home):
+        actual = cert_info(home / ROOT_CRT)["fingerprint"]
+        if wanted and actual != wanted:
+            raise PkiError(f"Root auf dem Server ({actual}) weicht von pki.root_fingerprint ({wanted}) ab; "
+                           "nichts geändert")
         print(f"havora-pki: CA schon eingerichtet ({home / ROOT_CRT}), nichts geändert")
         trust(home)
         return 0
+    if wanted:
+        raise PkiError(f"die Antwortdatei erwartet die Root {wanted} (pki.root_fingerprint), auf dem Server ist "
+                       "keine: Backup von <pool>/hv/pki zurückspielen. Eine neue Root nur, wenn sie gewollt ist: "
+                       "Eintrag entfernen, init, neuen Fingerabdruck eintragen und die Root neu verteilen")
     password_file = home / PASSWORD
     if not password_file.exists():
         raise PkiError(f"{password_file} fehlt: erst havora apply (Modul pki)")
@@ -339,7 +356,8 @@ def cmd_init(args, home=HOME):
     start(restart=True)
     print(f"havora-pki: CA eingerichtet. Root-CA SHA-256 {info['fingerprint']}, gültig bis "
           f"{info['not_after']:%Y-%m-%d}. Root-Schlüssel nur verschlüsselt mit dem Wiederherstellungsschlüssel "
-          f"{kid}. Verteilen: havora-pki export")
+          f"{kid}. Verteilen: havora-pki export\n"
+          f"In die Antwortdatei eintragen:\n  pki:\n    root_fingerprint: {info['fingerprint']}")
     return 0
 
 

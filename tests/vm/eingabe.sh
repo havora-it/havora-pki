@@ -10,6 +10,7 @@
 #     (Git-Repos); gebaut wird je REF_<REPO> (Standard origin/main), dieses
 #     Repo im aktuellen Stand
 #   CORE_SRC, PROXY_SRC: Verzeichnisse statt Git-Stand (z. B. Worktrees)
+#   IDENTITY_SRC: havora-identity zusätzlich lokal bauen (sonst aus havora-testing)
 set -eu
 ws=$(cd "$1" && pwd)
 out=$2
@@ -44,6 +45,7 @@ rm -f "$out"/*.deb
 build core "${CORE_SRC:-$(export_ref "$ws/freehold-core" "${REF_CORE:-origin/main}")}"
 build proxy "${PROXY_SRC:-$(export_ref "$ws/freehold-proxy" "${REF_PROXY:-origin/main}")}"
 build pki "$repo"
+[ -z "${IDENTITY_SRC:-}" ] || build identity "$IDENTITY_SRC"
 vm=$(export_ref "$ws/freehold-vm" "${REF_VM:-origin/main}")
 cp "$vm/proxmox/sut-prepare.sh" "$vm/proxmox/bashclub-os-sut.sh" "$out/"
 cs=$(export_ref "$ws/freehold-crowdsec" "${REF_CROWDSEC:-origin/main}")
