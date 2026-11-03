@@ -120,7 +120,8 @@ def test_ca_json():
     assert data["address"] == "127.0.0.1:9000"
     assert data["dnsNames"] == ["ca.firma.internal", "127.0.0.1"]
     allow = data["authority"]["policy"]["x509"]["allow"]
-    assert allow["dns"] == ["firma.internal", "*.firma.internal"]
+    # AD-Zone eigens: "*." erlaubt bei step-ca nur eine Ebene (dc.ad.firma.internal)
+    assert allow["dns"] == ["firma.internal", "*.firma.internal", "ad.firma.internal", "*.ad.firma.internal"]
     assert "10.0.0.0/8" in allow["ip"] and "127.0.0.0/8" in allow["ip"]
     prov = {p["name"]: p for p in data["authority"]["provisioners"]}
     assert prov["acme"]["claims"]["defaultTLSCertDuration"] == "720h"

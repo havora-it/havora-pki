@@ -9,7 +9,11 @@
 {%- endmacro -%}
 {%- set primary = config.domain.primary -%}
 {%- set realm = (config.identity | default({})).realm | default("ad." ~ primary) -%}
-{%- set domains = [primary] + ([realm.lower()] if not realm.lower().endswith("." ~ primary) else []) + pki.domains -%}
+{#- Richtlinie von step-ca: "*.<domain>" erlaubt genau eine Ebene, deshalb
+    steht die AD-Zone (dc.<realm>, LDAPS) immer eigens drin, auch wenn sie
+    unter domain.primary liegt (die Name Constraints der Zertifikate gelten
+    dagegen für alle Ebenen, pki.json) -#}
+{%- set domains = [primary, realm.lower()] + pki.domains -%}
 {%- set ns = namespace(dns=[]) -%}
 {%- for d in domains if d not in ns.dns -%}{%- set ns.dns = ns.dns + [d, "*." ~ d] -%}{%- endfor -%}
 {%- set ips = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7"] -%}

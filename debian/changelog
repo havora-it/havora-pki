@@ -33,4 +33,7 @@ havora-pki (0.1.0) unstable; urgency=medium
     (Aussteller aus certificates).
   * CI: echtes havora-core aus main von freehold-core statt Platzhalter,
     dazu havora module lint (Quelle und installiertes Modul).
+  * Richtlinie von step-ca: AD-Zone (ad.<domain>, *.ad.<domain>) immer
+    eigens erlaubt; "*.<domain>" gilt bei step-ca nur für eine Ebene, das
+    Zertifikat für dc.<realm> (LDAPS) wurde sonst abgelehnt (E2E).
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 19:00:00 +0100
