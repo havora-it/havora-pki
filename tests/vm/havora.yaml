@@ -37,7 +37,6 @@ access:
     - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG92xvKlgB5j5ZyvT0D9pNs+80Hq3RnckhG4P4OYxlWs spike-host
 users:
   - {username: admin.test, given_name: Admin, surname: Test, admin: true}
-modules: {optional: [pki]}
 backup: {zsync: {enabled: false}}
 smtp:
   host: 10.77.0.1

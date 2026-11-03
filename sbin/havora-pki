@@ -107,7 +107,7 @@ def read_conf(path=CONF):
     try:
         return json.loads(Path(path).read_text())
     except FileNotFoundError as e:
-        raise PkiError(f"{path} fehlt: Modul pki aktivieren (modules.optional: [pki]) und havora apply") from e
+        raise PkiError(f"{path} fehlt: havora apply ausführen (Modul pki)") from e
 
 
 def ram_dir():

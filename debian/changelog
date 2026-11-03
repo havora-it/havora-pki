@@ -27,4 +27,10 @@ havora-pki (0.1.0) unstable; urgency=medium
     vor Ablauf),
     PKI ACME, PKI Root-Schlüssel.
 
+  * Basismodul (tier: base, Entscheidung 2026-11-02): immer installiert und
+    aktiv, havora-pki init gehört zur Einrichtung; kein Eintrag in
+    modules.optional. Braucht havora-core >= 0.40.0, havora-proxy >= 0.12.0
+    (Aussteller aus certificates).
+  * CI: echtes havora-core aus main von freehold-core statt Platzhalter,
+    dazu havora module lint (Quelle und installiertes Modul).
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 19:00:00 +0100

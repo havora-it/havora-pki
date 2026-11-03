@@ -1,6 +1,6 @@
 # havora-pki
 
-Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) auf Basis von [step-ca](https://github.com/smallstep/certificates) (Apache-2.0): ACME-Server für havora-proxy und für Geräte im internen Netz. **Pflicht bei lokaler Domain** (`domain.mode: local`, z. B. `firma.internal`), sonst Alternative zu Let's Encrypt (`proxy.acme.ca: pki`).
+Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) auf Basis von [step-ca](https://github.com/smallstep/certificates) (Apache-2.0): ACME-Server für havora-proxy und für Geräte im internen Netz. **Basismodul** (`tier: base`, Entscheidung 2026-11-02): immer installiert, `havora-pki init` gehört zur Einrichtung. **Pflicht bei lokaler Domain** (`domain.mode: local`, z. B. `firma.internal`), bei öffentlicher Domain Alternative zu Let's Encrypt (`certificates: pki`) bzw. Aussteller der Stufe 3 der Rückfallkette.
 
 ## Was das Modul einrichtet
 
@@ -29,11 +29,9 @@ Erzeugt wird im tmpfs; weder der Wiederherstellungsschlüssel noch das Passwort 
 domain:
   primary: firma.internal
   mode: local                     # havora-core >= 0.20.0; erzwingt certificates: pki
-  # internal_address: lan         # wireguard (Standard) | lan | feste interne IPv4 (havora-core >= 0.22.0)
-certificates: pki                 # gemeinsamer Schalter (havora-core >= 0.22.0), bei local Standard
+  # internal_address: lan         # wireguard (Standard) | lan | feste interne IPv4 (havora-core >= 0.42.0)
+certificates: pki                 # gemeinsamer Schalter (havora-core >= 0.42.0), bei local Standard
   # internal_address: 192.168.10.5   # Standard: WireGuard-Adresse
-modules:
-  optional: [pki]
 pki:
   # organization: Muster GmbH     # Standard: customer.legal.company
   # domains: [intern.firma.de]    # weitere Domains für die Name Constraints

@@ -11,12 +11,12 @@ Rules-Requires-Root: no
 
 Package: havora-pki
 Architecture: all
-Depends: havora-core (>= 0.22.0), havora-host (>= 0.22.0), havora-proxy (>= 0.9.0), podman, python3, openssl, ca-certificates, ${misc:Depends}
+Depends: havora-core (>= 0.40.0), havora-host (>= 0.40.0), havora-proxy (>= 0.12.0), podman, python3, openssl, ca-certificates, ${misc:Depends}
 Description: Havora Workspace – eigene Zertifizierungsstelle (step-ca)
  Eigene CA des Servers auf Basis von step-ca, rootless im Container des
  Dienstnutzers hv-pki: ACME-Server für havora-proxy und Geräte im internen
- Netz (ca.<domain>, nur intern). Pflicht bei lokaler Domain (z. B.
- firma.internal), sonst Alternative zu Let's Encrypt.
+ Netz (ca.<domain>, nur intern). Basismodul, Pflicht bei lokaler Domain
+ (z. B. firma.internal), sonst Alternative zu Let's Encrypt.
  .
  Root-CA 15 Jahre, Schlüssel nur verschlüsselt mit dem
  Wiederherstellungsschlüssel des Servers; Zwischen-CA 5 Jahre mit Name

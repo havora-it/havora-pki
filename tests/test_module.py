@@ -72,7 +72,7 @@ def render(template, cfg=None):
 
 def test_contract():
     assert META["name"] == "pki" and META["package"] == "havora-pki"
-    assert META["tier"] == "optional"
+    assert META["tier"] == "base"          # Entscheidung 2026-11-02
     assert META["user"] == "hv-pki"
     assert META["requires"] == ["host", "proxy"]
     assert {s["name"] for s in META["secrets"]} == {"pki_password"}

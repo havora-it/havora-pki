@@ -5,7 +5,7 @@
       "type": "object",
       "additionalProperties": false,
       "default": {},
-      "description": "Eigene Zertifizierungsstelle (havora-pki, step-ca, ADR 0027): ACME-Server für havora-proxy (proxy.acme.ca: pki) und Geräte im internen Netz unter ca.<domain>. Aktiv mit certificates: pki (Pflicht bei domain.mode local). Root-CA 15 Jahre, Schlüssel nur verschlüsselt mit dem Wiederherstellungsschlüssel; Zwischen-CA 5 Jahre mit Name Constraints. Einrichten: havora-pki init",
+      "description": "Eigene Zertifizierungsstelle (havora-pki, step-ca, ADR 0027): ACME-Server für havora-proxy (certificates: pki) und Geräte im internen Netz unter ca.<domain>. Basismodul; Aussteller von havora-proxy mit certificates: pki (Pflicht bei domain.mode local), sonst auf Stufe 3 der Rückfallkette. Root-CA 15 Jahre, Schlüssel nur verschlüsselt mit dem Wiederherstellungsschlüssel; Zwischen-CA 5 Jahre mit Name Constraints. Einrichten: havora-pki init",
       "properties": {
         "organization": {
           "type": "string",

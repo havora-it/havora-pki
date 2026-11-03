@@ -1,7 +1,9 @@
 # Eigene Zertifizierungsstelle (Paket havora-pki, ADR 0027) auf Basis von
 # step-ca: rootless beim Dienstnutzer hv-pki, ACME-Server für havora-proxy
-# (proxy.acme.ca: pki) und für Geräte im internen Netz. Pflicht bei lokaler
-# Domain (domain.mode: local), sonst optional neben Let's Encrypt.
+# (certificates: pki) und für Geräte im internen Netz. Basismodul
+# (Entscheidung 2026-11-02): immer installiert und aktiv, havora-pki init
+# gehört zur Einrichtung. Pflicht bei lokaler Domain (domain.mode: local);
+# bei öffentlicher Domain Aussteller der Stufe 3 der Rückfallkette.
 #
 # Root-CA (15 Jahre): Schlüssel nur verschlüsselt mit dem
 # Wiederherstellungsschlüssel (ADR 0025) unter /srv/hv/pki/root, im Alltag
@@ -10,7 +12,7 @@
 # Secret pki_password bei step-ca. Eingerichtet wird mit havora-pki init.
 name: pki
 package: havora-pki
-tier: optional
+tier: base
 user: hv-pki
 datasets:
   # Home: Root-Schlüssel (verschlüsselt), step-ca (Zertifikate, Datenbank),

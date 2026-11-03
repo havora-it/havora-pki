@@ -32,8 +32,8 @@ Das Modul
 (ADR 0027) betreibt step-ca rootless beim Dienstnutzer
 .B hv-pki
 auf 127.0.0.1:9000. havora-proxy holt seine Zertifikate dort per ACME
-(proxy.acme.ca: pki), Geräte im internen Netz unter
-https://ca.<domain>/acme/devices/directory (nur intern). Pflicht bei
+(certificates: pki), Geräte im internen Netz unter
+https://ca.<domain>/acme/devices/directory (nur intern). Basismodul, Pflicht bei
 lokaler Domain (domain.mode: local).
 .PP
 Die Root-CA gilt 15 Jahre. Ihr Schlüssel liegt nur verschlüsselt mit dem
