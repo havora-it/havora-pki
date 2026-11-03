@@ -310,21 +310,34 @@ export)
 	cp "$t/root.gpo" /root/havora-root-gpo.json
 	;;
 gpo)
-	# Root per samba-tool in eine GPO (Computer, vertrauenswürdige
-	# Stammzertifizierungsstellen). samba-tool läuft im Container von
-	# havora-identity: Inhalt über stdin (--content wäre ein Pfad im Container)
-	pw=$(cat /var/lib/havora/secrets/samba_admin)
-	out=$(samba-tool gpo create "Havora Root-CA E2E" -U Administrator --password="$pw" 2>&1) || { echo "$out"; exit 1; }
-	guid=$(echo "$out" | grep -o '{[0-9A-Fa-f-]*}' | head -1)
-	out=$(samba-tool gpo load "$guid" -U Administrator --password="$pw" </root/havora-root-gpo.json 2>&1) || {
-		echo "gpo load: $out"; exit 1; }
+	# Verwaltete GPO „Havora Root-CA“ (havora-identity >= 0.28.0): trust
+	# schreibt gpo.d/pki-root.json, havora-identity legt die GPO an, verknüpft
+	# sie und ersetzt den Inhalt bei neuer Root. Hier: Abgleich anstoßen und
+	# im AD prüfen (Kennzeichnung, Inhalt mit dem Fingerabdruck, Link)
+	set -e
+	def=/etc/havora/gpo.d/pki-root.json
+	[ -s "$def" ] || { echo "$def fehlt"; exit 1; }
+	thumb=$(openssl x509 -in /etc/havora/pki/root.pem -outform DER | sha1sum | cut -d' ' -f1 | tr a-f A-F)
+	grep -q "$thumb" "$def" || { echo "Fingerabdruck $thumb nicht in $def"; exit 1; }
+	systemctl start havora-identity-gpo.service
 	dn=$(echo "$domain" | sed 's/^/DC=ad,DC=/; s/\./,DC=/g')
-	samba-tool gpo setlink "$dn" "$guid" -U Administrator --password="$pw" >/dev/null 2>&1 || { echo "setlink $dn"; exit 1; }
-	shown=$(samba-tool gpo show "$guid" -U Administrator --password="$pw" 2>&1)
-	echo "$shown" | grep -q 'SystemCertificates\\\\Root\\\\Certificates' || { echo "$shown" | tail -20; exit 1; }
+	guid=$(ldbsearch -H /var/lib/samba/private/sam.ldb -b "CN=Policies,CN=System,$dn" -s one \
+		"(adminDescription=havora:gpo=pki-root)" cn </dev/null | sed -n 's/^cn: //p')
+	[ -n "$guid" ] || { echo "keine GPO mit Kennzeichnung havora:gpo=pki-root"; exit 1; }
+	ldbsearch -H /var/lib/samba/private/sam.ldb -b "$dn" -s base gPLink </dev/null | tr -d '\n ' | grep -qi "$guid" ||
+		{ echo "GPO $guid nicht mit $dn verknüpft"; exit 1; }
+	pw=$(cat /var/lib/havora/secrets/samba_admin)
+	samba-tool gpo show "$guid" -U Administrator --password="$pw" </dev/null 2>/dev/null | grep -q "Certificates\\\\\\\\$thumb" ||
+		{ echo "Root $thumb nicht in der GPO $guid"; exit 1; }
 	pol=$(find /srv/hv/identity/lib/sysvol -ipath "*$guid*/Machine/Registry.pol" | head -1)
 	[ -s "$pol" ] || { echo "Registry.pol fehlt"; exit 1; }
-	echo "OK GPO $guid mit Root (SystemCertificates\\Root\\Certificates\\…\\Blob), verknüpft mit $dn, Registry.pol $(stat -c %s "$pol") Byte"
+	/usr/share/havora/modules/identity/scripts/gpo status | grep -q '^0 ' ||
+		{ /usr/share/havora/modules/identity/scripts/gpo status; exit 1; }
+	echo "OK GPO Havora Root-CA $guid (havora:gpo=pki-root) mit Root $thumb, verknüpft mit $dn, Registry.pol $(stat -c %s "$pol") Byte"
+	# Idempotenz: zweiter Abgleich ändert nichts
+	out=$(/usr/share/havora/modules/identity/scripts/gpo sync)
+	if echo "$out" | grep -q 'angelegt\|ersetzt\|verknüpft'; then echo "$out"; exit 1; fi
+	echo "OK zweiter Abgleich ohne Änderung"
 	;;
 rotate)
 	# Schlüsselwechsel: Hook verschlüsselt den Root-Schlüssel neu
