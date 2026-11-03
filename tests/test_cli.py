@@ -76,6 +76,7 @@ def pki(tmp_path, monkeypatch):
     monkeypatch.setenv("HAVORA_PKI_TRUST_DIR", str(tmp_path / "trust"))
     monkeypatch.setenv("HAVORA_PKI_HOST_STORE", str(tmp_path / "store"))
     monkeypatch.setenv("HAVORA_PKI_QUADLETS", str(tmp_path / "quadlets"))
+    monkeypatch.setenv("HAVORA_GPO_DIR", str(tmp_path / "gpo.d"))
     monkeypatch.setenv("HAVORA_PKI_WWW", str(tmp_path / "www" / "pki"))
     monkeypatch.setenv("HAVORA_PKI_PAGE_SRC", str(ROOT / "module" / "page"))
     cli = load_cli()
@@ -306,6 +307,21 @@ def test_trust_idempotent(pki, fake_recovery):
     pki.calls.clear()
     assert pki.trust(pki.home) is False
     assert pki.calls == []
+
+
+def test_trust_writes_managed_gpo(pki, fake_recovery):
+    """Definition der GPO „Havora Root-CA“ für havora-identity (gpo.d); neue Root ersetzt sie."""
+    pki.main(["init"])
+    target = pki.tmp / "gpo.d" / "pki-root.json"
+    data = json.loads(target.read_text())
+    assert data["name"] == "Havora Root-CA" and data["module"] == "pki"
+    der = subprocess.run(["openssl", "x509", "-in", str(pki.home / "ca/certs/root_ca.crt"), "-outform", "DER"],
+                         capture_output=True, check=True).stdout
+    assert data["policies"] == pki.gpo_json(der)
+    target.unlink()
+    assert pki.trust(pki.home) is True and target.exists()
+    assert pki.write_gpo(b"andere-root", pki.tmp / "gpo.d") is True
+    assert json.loads(target.read_text())["policies"] == pki.gpo_json(b"andere-root")
 
 
 def test_no_secret_in_argv(pki, fake_recovery, monkeypatch):
