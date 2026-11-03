@@ -20,8 +20,10 @@ datasets:
   - name: pki
 # proxy: ca.<domain> (ACME für Geräte, nur intern)
 requires: [host, proxy]
-# ca.<domain>, übersteuerbar mit domain.hostnames.ca
-hostnames: [ca]
+# ca.<domain>, übersteuerbar mit domain.hostnames.ca. Nur intern
+# (Entscheidung Thorsten 2026-11-03): kein öffentlicher DNS-Record, unbound
+# beantwortet den Namen mit der internen Adresse (havora-core >= 0.43.0)
+internal_hostnames: [ca]
 secrets:
   # Passwort des Schlüssels der Zwischen-CA (step-ca --password-file)
   - {name: pki_password, type: token}
@@ -40,8 +42,15 @@ notices:
   - when: "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
     path: pki
     message: >-
-      eigene CA noch nicht eingerichtet: havora-pki init ausführen (erzeugt
-      Root- und Zwischen-CA, danach holt havora-proxy seine Zertifikate)
+      eigene CA noch nicht eingerichtet: havora apply richtet sie ein
+      (havora-pki init, Root- und Zwischen-CA; danach holt havora-proxy
+      seine Zertifikate)
+# havora-pki init automatisch beim ersten apply (Entscheidung Thorsten
+# 2026-11-03), solange die Zwischen-CA fehlt
+hooks:
+  apply:
+    run: bin/init
+    when: "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
 files:
   # Angaben für havora-pki init (Name, Domains, Laufzeiten), ohne Secrets
   - template: pki.json.j2
