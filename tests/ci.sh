@@ -14,15 +14,31 @@ sh tests/lint.sh
 python3 -m pytest -q -p no:cacheprovider tests
 dpkg-buildpackage -us -uc -b >/dev/null
 lintian --fail-on error,warning ../havora-pki_*.deb
-# Platzhalter für havora-core, havora-host, havora-proxy (eigene Repos) und
-# podman (der Installationstest startet keinen Container)
-for p in havora-core havora-host havora-proxy podman; do
+# havora-core echt aus freehold-core (HAVORA_CORE_SRC, der Workflow klont
+# main): Paket bauen und installieren, damit der Installationstest gegen den
+# Modulvertrag des Kerns läuft und havora module lint (ab 0.39.0) prüfen
+# kann. Ohne HAVORA_CORE_SRC (lokal ohne Klon) ein Platzhalter.
+# Platzhalter bleiben für havora-host, havora-proxy (eigene Repos bzw. viele
+# Abhängigkeiten) und podman (der Installationstest startet keinen Container).
+placeholders="havora-host havora-proxy podman"
+if [ -n "${HAVORA_CORE_SRC:-}" ]; then
+	DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends dh-python python3-all >/dev/null
+	rm -rf /tmp/core-build && mkdir /tmp/core-build && cp -a "$HAVORA_CORE_SRC" /tmp/core-build/src
+	(cd /tmp/core-build/src && DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -us -uc -b >/dev/null)
+	core_deb=$(ls /tmp/core-build/havora-core_*.deb)
+	echo "havora-core aus freehold-core: $core_deb"
+else
+	echo "WARNUNG: HAVORA_CORE_SRC fehlt, havora-core nur als Platzhalter (kein havora module lint)"
+	placeholders="havora-core $placeholders"
+	core_deb=/tmp/havora-core.deb
+fi
+for p in $placeholders; do
 	v=$(sed -n "s/.*$p (>= \([^)]*\)).*/\1/p" debian/control | head -n1)
-	mkdir -p /tmp/$p/DEBIAN
-	printf "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: Test <test@example.org>\nDescription: Platzhalter\n" $p "${v:-0.0.0}" > /tmp/$p/DEBIAN/control
-	dpkg-deb -b /tmp/$p /tmp/$p.deb >/dev/null
+	mkdir -p "/tmp/$p/DEBIAN"
+	printf "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: Test <test@example.org>\nDescription: Platzhalter\n" "$p" "${v:-0.0.0}" > "/tmp/$p/DEBIAN/control"
+	dpkg-deb -b "/tmp/$p" "/tmp/$p.deb" >/dev/null
 done
-DEBIAN_FRONTEND=noninteractive apt-get install -qq -y /tmp/havora-core.deb /tmp/havora-host.deb /tmp/havora-proxy.deb /tmp/podman.deb >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -qq -y "$core_deb" /tmp/havora-host.deb /tmp/havora-proxy.deb /tmp/podman.deb >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y ../havora-pki_*.deb >/dev/null
 for f in module.yaml schema.json quadlet/havora-pki-step-ca.container templates/ca.json.j2 \
 	templates/pki.json.j2 templates/password.j2 templates/status.env.j2 templates/proxy.caddy.j2; do
@@ -40,4 +56,9 @@ havora-pki --help | grep -q renew-intermediate
 # Ohne Einrichtung: trust tut nichts, Status meldet WARN
 HAVORA_PKI_HOME=/tmp/leer havora-pki trust | grep -q "noch nicht eingerichtet"
 HAVORA_HOME=/tmp/leer /usr/share/havora/modules/pki/bin/status | grep -q '^1 "PKI Zwischen-CA" - eigene CA noch nicht eingerichtet'
+if [ -n "${HAVORA_CORE_SRC:-}" ]; then
+	# Modulvertrag des Kerns (Quelle und installiertes Modul)
+	havora module lint module/module.yaml
+	havora module lint /usr/share/havora/modules/pki
+fi
 echo "Installationstest OK"
