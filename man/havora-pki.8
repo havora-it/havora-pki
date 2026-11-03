@@ -1,0 +1,85 @@
+.TH HAVORA-PKI 8 "2026-11-01" "havora-pki 0.1.0" "Havora Workspace"
+.SH NAME
+havora-pki \- eigene Zertifizierungsstelle (step-ca) auf Havora-Servern
+.SH SYNOPSIS
+.B havora-pki init
+.RB [ \-\-key\-file
+.IR DATEI | \- ]
+.br
+.B havora-pki renew-intermediate
+.RB [ \-\-code\-file
+.IR DATEI | \- ]
+.br
+.B havora-pki rewrap
+.RB [ \-\-code\-file
+.IR DATEI ]
+.RB [ \-\-key\-file
+.IR DATEI ]
+.RB [ \-\-hook ]
+.br
+.B havora-pki export
+.RB [ \-\-format
+.BR pem | der | mobileconfig | gpo ]
+.RB [ \-o
+.IR DATEI ]
+.br
+.B havora-pki trust
+.br
+.B havora-pki info
+.SH BESCHREIBUNG
+Das Modul
+.B pki
+(ADR 0027) betreibt step-ca rootless beim Dienstnutzer
+.B hv-pki
+auf 127.0.0.1:9000. havora-proxy holt seine Zertifikate dort per ACME
+(certificates: pki), Geräte im internen Netz unter
+https://ca.<domain>/acme/devices/directory (nur intern). Basismodul, Pflicht bei
+lokaler Domain (domain.mode: local).
+.PP
+Die Root-CA gilt 15 Jahre. Ihr Schlüssel liegt nur verschlüsselt mit dem
+Wiederherstellungsschlüssel des Servers (ADR 0025) unter
+/srv/hv/pki/root/root_ca_key.enc und wird nur zum Erneuern der Zwischen-CA
+gebraucht. Die Zwischen-CA gilt 5 Jahre, trägt Name Constraints auf die
+Domains des Kunden und interne Adressen und liegt verschlüsselt mit dem
+Secret pki_password bei step-ca.
+.SH BEFEHLE
+.TP
+.B init
+Erzeugt Root- und Zwischen-CA im tmpfs, verschlüsselt den Root-Schlüssel
+mit dem Wiederherstellungsschlüssel (über Clevis wie
+.BR "havora recovery print" ,
+bzw. aus
+.BR \-\-key\-file ,
+z. B. im Installer), trägt die Root in den Zertifikatsspeicher des Servers
+ein und startet step-ca. Nicht interaktiv; ist die CA schon eingerichtet,
+ändert init nichts. Voraussetzung: havora apply mit aktivem Modul pki.
+.TP
+.B renew-intermediate
+Neue Zwischen-CA (neuer Schlüssel), signiert mit der Root. Fragt den
+Wiederherstellungsschlüssel vom Ausdruck ab (wie havora unlock
+\-\-recovery). Die Root bleibt; auf den Geräten ist nichts zu tun.
+.TP
+.B rewrap
+Verschlüsselt den Root-Schlüssel nach einem Wechsel des
+Wiederherstellungsschlüssels neu. Läuft als Hook von havora recovery
+rotate-key automatisch; von Hand fragt es den alten Ausdruck ab.
+.TP
+.B export
+Root-Zertifikat zum Verteilen: PEM, DER, Konfigurationsprofil für Apple
+(unsigniert) oder JSON für
+.B samba-tool gpo load
+(Computerrichtlinie, vertrauenswürdige Stammzertifizierungsstellen).
+.TP
+.B trust
+Root nach /etc/havora/pki/root.pem und /usr/local/share/ca-certificates,
+update-ca-certificates, Container neu starten, die das Bundle einbinden.
+Läuft beim Start als havora-pki-trust.service.
+.TP
+.B info
+Root, Zwischen-CA, Laufzeiten und Name Constraints.
+.SH DATEIEN
+/etc/havora/pki.json (Angaben aus der Antwortdatei),
+/srv/hv/pki/ca (step-ca), /srv/hv/pki/root (Root-Schlüssel, verschlüsselt).
+.SH SIEHE AUCH
+.BR havora (8),
+.BR havora-proxy (8)

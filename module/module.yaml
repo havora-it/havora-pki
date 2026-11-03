@@ -1,0 +1,74 @@
+# Eigene Zertifizierungsstelle (Paket havora-pki, ADR 0027) auf Basis von
+# step-ca: rootless beim Dienstnutzer hv-pki, ACME-Server für havora-proxy
+# (certificates: pki) und für Geräte im internen Netz. Basismodul
+# (Entscheidung 2026-11-02): immer installiert und aktiv, havora-pki init
+# gehört zur Einrichtung. Pflicht bei lokaler Domain (domain.mode: local);
+# bei öffentlicher Domain Aussteller der Stufe 3 der Rückfallkette.
+#
+# Root-CA (15 Jahre): Schlüssel nur verschlüsselt mit dem
+# Wiederherstellungsschlüssel (ADR 0025) unter /srv/hv/pki/root, im Alltag
+# nicht nutzbar. Zwischen-CA (5 Jahre) mit Name Constraints auf die Domains
+# des Kunden und interne Adressen; ihr Schlüssel liegt verschlüsselt mit dem
+# Secret pki_password bei step-ca. Eingerichtet wird mit havora-pki init.
+name: pki
+package: havora-pki
+tier: base
+user: hv-pki
+datasets:
+  # Home: Root-Schlüssel (verschlüsselt), step-ca (Zertifikate, Datenbank),
+  # Podman-Speicher
+  - name: pki
+# proxy: ca.<domain> (ACME für Geräte, nur intern)
+requires: [host, proxy]
+# ca.<domain>, übersteuerbar mit domain.hostnames.ca
+hostnames: [ca]
+secrets:
+  # Passwort des Schlüssels der Zwischen-CA (step-ca --password-file)
+  - {name: pki_password, type: token}
+healthchecks: [havora-pki-step-ca]
+# Abweichende Root auf dem Server (pki.root_fingerprint): FEHLER, apply
+# ändert dann nichts
+checks:
+  - run: bin/check-root
+    path: pki/root_fingerprint
+    when: "config.pki.root_fingerprint is defined"
+status_checks:
+  # Root wie in der Antwortdatei, Zwischen-CA (Ablauf), ACME erreichbar,
+  # Root-Schlüssel mit dem heutigen Wiederherstellungsschlüssel verschlüsselt
+  - run: bin/status
+notices:
+  - when: "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
+    path: pki
+    message: >-
+      eigene CA noch nicht eingerichtet: havora-pki init ausführen (erzeugt
+      Root- und Zwischen-CA, danach holt havora-proxy seine Zertifikate)
+files:
+  # Angaben für havora-pki init (Name, Domains, Laufzeiten), ohne Secrets
+  - template: pki.json.j2
+    dest: /etc/havora/pki.json
+  - template: password.j2
+    dest: "{{ home }}/ca/secrets/password"
+    mode: "0600"
+    owner: hv-pki
+    reload: [havora-pki-step-ca.service]
+    restart: true
+  - template: ca.json.j2
+    dest: "{{ home }}/ca/config/ca.json"
+    owner: hv-pki
+    check: [python3, -m, json.tool, /srv/hv/pki/ca/config/ca.json]
+    reload: [havora-pki-step-ca.service]
+    restart: true
+  - template: status.env.j2
+    dest: "{{ home }}/status.env"
+    owner: hv-pki
+  # ca.<domain>: ACME für Geräte im internen Netz über havora-proxy, von
+  # außen 403
+  - template: proxy.caddy.j2
+    dest: /etc/havora/proxy.d/pki.caddy
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
+quadlets:
+  - file: havora-pki-step-ca.container
+enable:
+  # Root (nach havora-pki init) beim Start in den Zertifikatsspeicher
+  - havora-pki-trust.service

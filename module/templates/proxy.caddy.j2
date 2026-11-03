@@ -1,0 +1,12 @@
+# Von havora verwaltet (Modul pki) – nicht von Hand ändern.
+# ACME für Geräte im internen Netz: https://{{ hostname('ca') }}/acme/devices/directory
+# (bzw. /acme/acme/ für Server). Nur intern (WireGuard,
+# access.internal_networks, der Server selbst), sonst 403. step-ca lauscht
+# auf 127.0.0.1:9000 mit einem Zertifikat der eigenen CA; Caddy prüft es mit
+# dem Zertifikatsspeicher des Servers (Root nach havora-pki init).
+{{ hostname('ca') }} {
+	import havora-internal
+	reverse_proxy https://127.0.0.1:9000 {
+		header_up Host {host}
+	}
+}

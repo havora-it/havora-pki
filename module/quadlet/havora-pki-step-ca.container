@@ -1,0 +1,49 @@
+# Eigene CA auf Basis von step-ca (ACME-Server). Network=host: step-ca
+# prüft HTTP-01 über die Namen der Domain (unbound des Servers) und die
+# Adresse des Servers, wie ein Client; mit pasta erreichte es dabei sich
+# selbst. Lauscht nur auf 127.0.0.1:9000; Geräte im internen Netz kommen
+# über havora-proxy (ca.<domain>, nur intern).
+[Unit]
+Description=Havora: Zertifizierungsstelle (step-ca)
+After=network-online.target
+# Erst nach havora-pki init (Root- und Zwischen-CA)
+ConditionPathExists=%h/ca/certs/intermediate_ca.crt
+
+[Container]
+Image=registry.havora-it.de/havora-pki/step-ca:0.30
+ContainerName=havora-pki-step-ca
+Network=host
+# step-ca läuft im Image als step (UID 1000); so gehören ihm die Dateien von hv-pki
+UserNS=keep-id:uid=1000,gid=1000
+Entrypoint=/usr/local/bin/step-ca
+Exec=--password-file /home/step/secrets/password /home/step/config/ca.json
+Volume=%h/ca:/home/step
+Environment=TZ={{ config.customer.timezone }}
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+# step-ca trägt im Image die Datei-Capability cap_net_bind_service; ohne
+# sie in der Begrenzungsmenge verweigert der Kernel den Start (EPERM, wie
+# bei coturn). Rootless wirkt sie nur im Namensraum des Nutzers; step-ca
+# nutzt nur 9000
+AddCapability=NET_BIND_SERVICE
+LogDriver=journald
+LogOpt=tag=step-ca
+HealthCmd=curl -fsS -o /dev/null --cacert /home/step/certs/root_ca.crt https://127.0.0.1:9000/health
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=30s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=96M
+MemoryMax=128M
+
+[Install]
+WantedBy=default.target

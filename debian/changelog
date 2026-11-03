@@ -1,0 +1,39 @@
+havora-pki (0.1.0) unstable; urgency=medium
+
+  * Erste Fassung (ADR 0027): eigene CA auf Basis von step-ca 0.30 (Image
+    havora-pki/step-ca) rootless beim Dienstnutzer hv-pki, Network=host,
+    nur 127.0.0.1:9000. ACME-Provisioner acme (Server, 30d) und
+    devices (Geräte, 365d), nur HTTP-01; Richtlinie von step-ca und
+    Name Constraints der Zwischen-CA auf die Domains des Kunden und interne
+    Adressen (Loopback, RFC 1918, ULA), auch in der Root (Entscheidung
+    2026-11-01).
+  * pki.root_fingerprint: validate und apply weisen eine abweichende Root
+    zurück (bin/check-root), havora status meldet CRIT (PKI Root), WARN
+    ohne Eintrag; init legt bei eingetragenem Fingerabdruck keine neue
+    Root an und gibt nach der Einrichtung den Eintrag aus.
+  * havora-pki init: Root-CA (15 Jahre) und Zwischen-CA (5 Jahre) im
+    tmpfs, Root-Schlüssel nur verschlüsselt mit dem
+    Wiederherstellungsschlüssel (ADR 0025, über Clevis bzw. --key-file),
+    nicht interaktiv für die Ersteinrichtung. renew-intermediate (Eingabe
+    des Wiederherstellungsschlüssels), rewrap (auch als Hook von havora
+    recovery rotate-key), export (PEM, DER, Apple-Profil, JSON für
+    samba-tool gpo load), trust, info.
+  * Root im Zertifikatsspeicher des Servers (/usr/local/share/
+    ca-certificates, update-ca-certificates) und unter
+    /etc/havora/pki/root.pem; Container, die das Bundle einbinden, werden
+    danach neu gestartet.
+  * ca.<domain> über havora-proxy nur intern (ACME für Geräte).
+  * havora status: PKI Root, PKI Zwischen-CA (WARN ab 90, CRIT ab 30 Tagen
+    vor Ablauf),
+    PKI ACME, PKI Root-Schlüssel.
+
+  * Basismodul (tier: base, Entscheidung 2026-11-02): immer installiert und
+    aktiv, havora-pki init gehört zur Einrichtung; kein Eintrag in
+    modules.optional. Braucht havora-core >= 0.40.0, havora-proxy >= 0.12.0
+    (Aussteller aus certificates).
+  * CI: echtes havora-core aus main von freehold-core statt Platzhalter,
+    dazu havora module lint (Quelle und installiertes Modul).
+  * Richtlinie von step-ca: AD-Zone (ad.<domain>, *.ad.<domain>) immer
+    eigens erlaubt; "*.<domain>" gilt bei step-ca nur für eine Ebene, das
+    Zertifikat für dc.<realm> (LDAPS) wurde sonst abgelehnt (E2E).
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 19:00:00 +0100

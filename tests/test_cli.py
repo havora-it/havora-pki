@@ -1,0 +1,334 @@
+"""havora-pki: Root- und Zwischen-CA, Name Constraints, Root-Schlüssel mit
+dem Wiederherstellungsschlüssel, Export, Vertrauen auf dem Server.
+
+Braucht openssl; havora-core ersetzt ein Nachbau von havora.recovery
+(Schlüsselkennung wie in havora-core: SHA-256, 8 Zeichen).
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import plistlib
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+# Testschlüssel (64 Hex-Zeichen), zur Laufzeit abgeleitet
+KEY_A = hashlib.sha256(b"havora-pki-test-a").hexdigest()
+KEY_B = hashlib.sha256(b"havora-pki-test-b").hexdigest()
+
+
+def load_cli():
+    loader = importlib.machinery.SourceFileLoader("havora_pki", str(ROOT / "sbin" / "havora-pki"))
+    spec = importlib.util.spec_from_loader("havora_pki", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def kid(key):
+    digest = hashlib.sha256(key.encode()).hexdigest()[:8].upper()
+    return f"{digest[:4]}-{digest[4:]}"
+
+
+@pytest.fixture
+def fake_recovery(monkeypatch):
+    """havora.recovery/recovery_cli: heutiger Schlüssel KEY_A (Clevis), Eingabe aus einer Liste."""
+    state = {"current": KEY_A, "entered": []}
+    recovery = types.ModuleType("havora.recovery")
+    recovery.read_conf = lambda: {"POOL": "rpool", "METHOD": "tang-sss"}
+    recovery.dataset_from = lambda a, c: "rpool/hv"
+    recovery.key_id = kid
+    recovery.normalize_key = lambda k: k.strip().lower()
+
+    def wrapping_key(dataset, conf, key_file=None, stdin=None):
+        return (stdin.read().strip() if key_file == "-" else state["current"])
+    recovery.wrapping_key = wrapping_key
+    cli = types.ModuleType("havora.recovery_cli")
+    cli.read_recovery_key = lambda args: state["entered"].pop(0)
+    cli.prompt_recovery_key = lambda args, dataset: state["entered"].pop(0)
+    pkg = types.ModuleType("havora")
+    pkg.recovery, pkg.recovery_cli = recovery, cli
+    monkeypatch.setitem(sys.modules, "havora", pkg)
+    monkeypatch.setitem(sys.modules, "havora.recovery", recovery)
+    monkeypatch.setitem(sys.modules, "havora.recovery_cli", cli)
+    return state
+
+
+@pytest.fixture
+def pki(tmp_path, monkeypatch):
+    conf = tmp_path / "pki.json"
+    conf.write_text(json.dumps({"organization": "Muster & Söhne/GmbH", "domains": ["firma.internal"],
+                                "root_days": 5479, "intermediate_days": 1826, "ca_host": "ca.firma.internal"}))
+    home = tmp_path / "home"
+    (home / "ca" / "secrets").mkdir(parents=True)
+    (home / "ca" / "secrets" / "password").write_text("passwort-der-zwischen-ca\n")
+    monkeypatch.setenv("HAVORA_PKI_CONF", str(conf))
+    monkeypatch.setenv("HAVORA_PKI_HOME", str(home))
+    monkeypatch.setenv("HAVORA_PKI_USER", "root")
+    monkeypatch.setenv("HAVORA_PKI_TRUST_DIR", str(tmp_path / "trust"))
+    monkeypatch.setenv("HAVORA_PKI_HOST_STORE", str(tmp_path / "store"))
+    monkeypatch.setenv("HAVORA_PKI_QUADLETS", str(tmp_path / "quadlets"))
+    cli = load_cli()
+    calls = []
+    monkeypatch.setattr(cli, "start", lambda restart=False: calls.append(("start", restart)))
+    monkeypatch.setattr(cli, "restart_bundle_users", lambda: calls.append(("restart_bundle",)))
+    real_run = cli.run
+
+    def run(argv, *a, **kw):
+        if argv[0] == "update-ca-certificates":
+            calls.append(("update-ca-certificates",))
+            return b""
+        return real_run(argv, *a, **kw)
+    monkeypatch.setattr(cli, "run", run)
+    cli.calls = calls
+    cli.home = home
+    cli.tmp = tmp_path
+    return cli
+
+
+def leaf(tmp_path, cli, san, name="leaf"):
+    """Zertifikat direkt mit dem Schlüssel der Zwischen-CA (an step-ca vorbei)."""
+    home = cli.home
+    key = tmp_path / "int.key"
+    subprocess.run(["openssl", "pkey", "-in", str(home / cli.INT_KEY), "-passin", "pass:passwort-der-zwischen-ca",
+                    "-out", str(key)], check=True, capture_output=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-keyout", str(tmp_path / f"{name}.key"), "-subj", "/CN=test", "-days", "1",
+                    "-CA", str(home / cli.INT_CRT), "-CAkey", str(key), "-addext", f"subjectAltName={san}",
+                    "-out", str(tmp_path / f"{name}.crt")], check=True, capture_output=True)
+    return subprocess.run(["openssl", "verify", "-CAfile", str(home / cli.ROOT_CRT),
+                           "-untrusted", str(home / cli.INT_CRT), str(tmp_path / f"{name}.crt")],
+                          capture_output=True, text=True)
+
+
+def test_init(pki, fake_recovery):
+    assert pki.main(["init"]) == 0
+    home = pki.home
+    for rel in (pki.ROOT_CRT, pki.INT_CRT, pki.INT_KEY, pki.ROOT_KEY, pki.ROOT_KID):
+        assert (home / rel).is_file(), rel
+    assert (home / pki.ROOT_KID).read_text().strip() == kid(KEY_A)
+    assert oct((home / pki.ROOT_KEY).stat().st_mode & 0o777) == "0o600"
+    assert oct((home / "root").stat().st_mode & 0o777) == "0o700"
+    # Kein unverschlüsselter Schlüssel liegt herum
+    assert b"ENCRYPTED PRIVATE KEY" in (home / pki.ROOT_KEY).read_bytes()
+    assert b"ENCRYPTED PRIVATE KEY" in (home / pki.INT_KEY).read_bytes()
+    assert not list(home.rglob("*.key"))
+    # Laufzeiten: Root 15, Zwischen-CA 5 Jahre
+    root, inter = pki.cert_info(home / pki.ROOT_CRT), pki.cert_info(home / pki.INT_CRT)
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc)
+    assert 5470 < (root["not_after"] - now).days <= 5479
+    assert 1820 < (inter["not_after"] - now).days <= 1826
+    assert "Muster & Söhne GmbH Root-CA" in root["subject"]
+    text = subprocess.run(["openssl", "x509", "-noout", "-text", "-in", str(home / pki.INT_CRT)],
+                          capture_output=True, text=True, check=True).stdout
+    assert "pathlen:0" in text and "Permitted:" in text and "DNS:firma.internal" in text
+    assert "IP:10.0.0.0/255.0.0.0" in text and "IP:FC00:0:0:0:0:0:0:0/FE00:0:0:0:0:0:0:0" in text
+    # Vertrauen und Start
+    assert (pki.tmp / "trust" / "root.pem").read_bytes() == (home / pki.ROOT_CRT).read_bytes()
+    assert (pki.tmp / "store" / "havora-pki-root.crt").is_file()
+    assert ("update-ca-certificates",) in pki.calls and ("start", True) in pki.calls
+    # Zweites init ändert nichts
+    before = (home / pki.INT_CRT).read_bytes()
+    pki.calls.clear()
+    assert pki.main(["init"]) == 0
+    assert (home / pki.INT_CRT).read_bytes() == before
+    assert ("start", True) not in pki.calls
+
+
+def test_init_key_from_stdin(pki, fake_recovery, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(KEY_B + "\n"))
+    assert pki.main(["init", "--key-file", "-"]) == 0
+    assert (pki.home / pki.ROOT_KID).read_text().strip() == kid(KEY_B)
+
+
+def test_init_without_password_fails(pki, fake_recovery, capsys):
+    (pki.home / pki.PASSWORD).unlink()
+    assert pki.main(["init"]) == 1
+    assert "havora apply" in capsys.readouterr().err
+
+
+def test_name_constraints(pki, fake_recovery, tmp_path):
+    pki.main(["init"])
+    assert leaf(tmp_path, pki, "DNS:vault.firma.internal").returncode == 0
+    assert leaf(tmp_path, pki, "DNS:firma.internal,IP:10.91.0.199,IP:127.0.0.1").returncode == 0
+    bad = leaf(tmp_path, pki, "DNS:vault.example.com")
+    assert bad.returncode != 0 and "permitted subtree violation" in bad.stdout + bad.stderr
+    bad = leaf(tmp_path, pki, "DNS:vault.firma.internal,IP:8.8.8.8")
+    assert bad.returncode != 0 and "permitted subtree violation" in bad.stdout + bad.stderr
+    bad = leaf(tmp_path, pki, "DNS:firma.internal.evil.de")
+    assert bad.returncode != 0
+
+
+def test_root_name_constraints(pki, fake_recovery, tmp_path):
+    """Auch eine neue Zwischen-CA ohne Beschränkung, signiert mit dem Root-Schlüssel, gilt nur für die Domains."""
+    pki.main(["init"])
+    text = subprocess.run(["openssl", "x509", "-noout", "-ext", "nameConstraints", "-in",
+                           str(pki.home / pki.ROOT_CRT)], capture_output=True, text=True, check=True).stdout
+    assert "DNS:firma.internal" in text and "critical" in text
+    root_key = tmp_path / "root.key"
+    pki.decrypt_root_key(pki.home, KEY_A, str(root_key))
+    t = tmp_path
+    (t / "ext.cnf").write_text("[req]\ndistinguished_name = dn\n[dn]\n[int]\nbasicConstraints = critical,CA:TRUE\n"
+                               "keyUsage = critical,keyCertSign\n")
+    run = lambda *a: subprocess.run(list(a), check=True, capture_output=True)  # noqa: E731
+    run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+        "-keyout", str(t / "rogue.key"), "-subj", "/CN=rogue", "-config", str(t / "ext.cnf"), "-out", str(t / "r.csr"))
+    run("openssl", "x509", "-req", "-in", str(t / "r.csr"), "-CA", str(pki.home / pki.ROOT_CRT), "-CAkey",
+        str(root_key), "-days", "1", "-extfile", str(t / "ext.cnf"), "-extensions", "int", "-out", str(t / "rogue.crt"))
+    run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout",
+        str(t / "l.key"), "-subj", "/CN=x", "-days", "1", "-CA", str(t / "rogue.crt"), "-CAkey", str(t / "rogue.key"),
+        "-addext", "subjectAltName=DNS:www.example.com", "-out", str(t / "l.crt"))
+    out = subprocess.run(["openssl", "verify", "-CAfile", str(pki.home / pki.ROOT_CRT), "-untrusted",
+                          str(t / "rogue.crt"), str(t / "l.crt")], capture_output=True, text=True)
+    assert out.returncode != 0 and "permitted subtree violation" in out.stdout + out.stderr
+
+
+def test_init_root_fingerprint(pki, fake_recovery, capsys):
+    """Eingetragene Root: init legt keine neue an und weist eine abweichende ab."""
+    conf = json.loads(pki.CONF.read_text())
+    conf["root_fingerprint"] = "ab" * 32
+    pki.CONF.write_text(json.dumps(conf))
+    assert pki.main(["init"]) == 1
+    assert "Backup" in capsys.readouterr().err and not (pki.home / pki.ROOT_CRT).exists()
+    del conf["root_fingerprint"]
+    pki.CONF.write_text(json.dumps(conf))
+    assert pki.main(["init"]) == 0
+    out = capsys.readouterr().out
+    fp = pki.cert_info(pki.home / pki.ROOT_CRT)["fingerprint"]
+    assert f"root_fingerprint: {fp}" in out
+    conf["root_fingerprint"] = ":".join(fp[i:i + 2].upper() for i in range(0, 64, 2))
+    pki.CONF.write_text(json.dumps(conf))
+    assert pki.main(["init"]) == 0
+    conf["root_fingerprint"] = "ab" * 32
+    pki.CONF.write_text(json.dumps(conf))
+    assert pki.main(["init"]) == 1
+    assert "weicht" in capsys.readouterr().err
+
+
+def test_root_key_needs_recovery_key(pki, fake_recovery, tmp_path):
+    pki.main(["init"])
+    out = tmp_path / "r.key"
+    pki.decrypt_root_key(pki.home, KEY_A, str(out))
+    pub = subprocess.run(["openssl", "pkey", "-in", str(out), "-pubout"], capture_output=True, check=True).stdout
+    root_pub = subprocess.run(["openssl", "x509", "-noout", "-pubkey", "-in", str(pki.home / pki.ROOT_CRT)],
+                              capture_output=True, check=True).stdout
+    assert pub == root_pub
+    with pytest.raises(pki.PkiError, match="falscher Wiederherstellungsschlüssel"):
+        pki.decrypt_root_key(pki.home, KEY_B, str(out))
+
+
+def test_renew_intermediate(pki, fake_recovery, capsys):
+    pki.main(["init"])
+    old = (pki.home / pki.INT_CRT).read_bytes()
+    fake_recovery["entered"] = [KEY_B]
+    assert pki.main(["renew-intermediate"]) == 1
+    assert "gebraucht wird" in capsys.readouterr().err
+    fake_recovery["entered"] = [KEY_A]
+    assert pki.main(["renew-intermediate"]) == 0
+    new = (pki.home / pki.INT_CRT).read_bytes()
+    assert new != old
+    pki.verify_chain(pki.home / pki.ROOT_CRT, pki.home / pki.INT_CRT)
+    assert list((pki.home / "ca" / "certs").glob("intermediate_ca.crt.*"))
+
+
+def test_rewrap_hook(pki, fake_recovery, monkeypatch):
+    pki.main(["init"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{KEY_A}\n{KEY_B}\n"))
+    assert pki.main(["rewrap", "--hook"]) == 0
+    assert (pki.home / pki.ROOT_KID).read_text().strip() == kid(KEY_B)
+    pki.decrypt_root_key(pki.home, KEY_B, str(pki.tmp / "x.key"))
+    # Falscher alter Schlüssel: nichts ändern
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{KEY_A}\n{KEY_B}\n"))
+    assert pki.main(["rewrap", "--hook"]) == 1
+
+
+def test_rewrap_manual(pki, fake_recovery):
+    pki.main(["init"])
+    fake_recovery["current"] = KEY_B            # nach rotate-key ohne Hook
+    fake_recovery["entered"] = [KEY_A]          # alter Ausdruck
+    assert pki.main(["rewrap"]) == 0
+    assert (pki.home / pki.ROOT_KID).read_text().strip() == kid(KEY_B)
+    assert pki.main(["rewrap"]) == 0            # schon aktuell
+
+
+def test_export(pki, fake_recovery, tmp_path, capsys):
+    pki.main(["init"])
+    capsys.readouterr()
+    for fmt in ("pem", "der", "mobileconfig", "gpo"):
+        assert pki.main(["export", "--format", fmt, "-o", str(tmp_path / fmt)]) == 0
+    der = subprocess.run(["openssl", "x509", "-in", str(pki.home / pki.ROOT_CRT), "-outform", "DER"],
+                         capture_output=True, check=True).stdout
+    assert (tmp_path / "der").read_bytes() == der
+    assert (tmp_path / "pem").read_bytes().startswith(b"-----BEGIN CERTIFICATE-----")
+    plist = plistlib.loads((tmp_path / "mobileconfig").read_bytes())
+    assert plist["PayloadType"] == "Configuration"
+    payload = plist["PayloadContent"][0]
+    assert payload["PayloadType"] == "com.apple.security.root" and payload["PayloadContent"] == der
+    assert "Muster &amp; Söhne".replace("&amp;", "&") in plist["PayloadOrganization"]
+    gpo = json.loads((tmp_path / "gpo").read_text())
+    thumb = hashlib.sha1(der).hexdigest().upper()
+    assert gpo[0]["keyname"].endswith("\\Root\\Certificates\\" + thumb)
+    assert gpo[0]["class"] == "MACHINE" and gpo[0]["type"] == "REG_BINARY" and gpo[0]["valuename"] == "Blob"
+    blob = bytes(gpo[0]["data"])
+    assert blob[:4] == b"\x20\0\0\0" and blob[4:8] == b"\x01\0\0\0"
+    assert int.from_bytes(blob[8:12], "little") == len(der) and blob[12:] == der
+    assert "samba-tool gpo load" in capsys.readouterr().err
+
+
+def test_export_without_ca(pki, capsys):
+    assert pki.main(["export"]) == 1
+    assert "havora-pki init" in capsys.readouterr().err
+
+
+def test_bundle_units(tmp_path):
+    cli = load_cli()
+    d = tmp_path / "1001"
+    d.mkdir()
+    (d / "havora-vault-vaultwarden.container").write_text(
+        "[Container]\nVolume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro\n")
+    (d / "havora-x.container").write_text("[Container]\n# /etc/ssl/certs/ca-certificates.crt\nVolume=/a:/b\n")
+    assert cli.bundle_units(tmp_path) == [("1001", "havora-vault-vaultwarden.service")]
+
+
+def test_trust_idempotent(pki, fake_recovery):
+    pki.main(["init"])
+    pki.calls.clear()
+    assert pki.trust(pki.home) is False
+    assert pki.calls == []
+
+
+def test_no_secret_in_argv(pki, fake_recovery, monkeypatch):
+    """Weder Wiederherstellungsschlüssel noch Passwort als Argument eines Prozesses."""
+    seen = []
+    real = subprocess.run
+
+    def spy(argv, *a, **kw):
+        seen.append(" ".join(map(str, argv)))
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(subprocess, "run", spy)
+    pki.main(["init"])
+    joined = "\n".join(seen)
+    assert KEY_A not in joined and "passwort-der-zwischen-ca" not in joined
+
+
+def test_subject_value():
+    cli = load_cli()
+    assert cli.subject_value("A/B+C=D,E") == "A B C D E"
+    assert cli.subject_value("") == "Havora"
+
+
+def test_main_needs_root(monkeypatch, capsys):
+    cli = load_cli()
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    assert cli.main(["init"]) == 1
+    args = argparse.Namespace()
+    assert args is not None

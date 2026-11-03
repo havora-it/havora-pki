@@ -1,0 +1,162 @@
+#!/usr/bin/python3 -I
+"""Dienste „PKI Root“, „PKI Zwischen-CA“, „PKI ACME“ und „PKI Root-Schlüssel“ für havora
+status (module.yaml: status_checks). Ausgabe im Format des Checkmk-Local-
+Checks ohne Präfix; nur lesend, läuft als root.
+
+PKI Root: wie pki.root_fingerprint in der Antwortdatei (CRIT bei Abweichung,
+WARN ohne Eintrag).
+PKI Zwischen-CA: Ablauf (WARN 90, CRIT 30 Tage vorher; erneuern mit
+havora-pki renew-intermediate), WARN, solange havora-pki init fehlt.
+PKI ACME: Verzeichnis von step-ca über 127.0.0.1:9000, Zertifikat gegen die
+eigene Root geprüft.
+PKI Root-Schlüssel: verschlüsselt mit dem heutigen Wiederherstellungs-
+schlüssel (Kennung wie org.havora:key-id an <pool>/hv, ADR 0025); sonst
+WARN bis havora-pki rewrap.
+
+Umgebung: HAVORA_HOME (Standard /srv/hv/pki); für Tests HAVORA_PKI_KEY_ID
+(ersetzt die Abfrage bei ZFS) und HAVORA_PKI_NOW (ISO-Datum).
+"""
+import datetime
+import json
+import os
+import ssl
+import subprocess
+import urllib.request
+from pathlib import Path
+
+OK, WARN, CRIT, UNKNOWN = 0, 1, 2, 3
+HOME = Path(os.environ.get("HAVORA_HOME") or "/srv/hv/pki")
+WARN_DAYS, CRIT_DAYS = 90, 30
+UNLOCK_CONF = "/etc/havora/unlock.conf"
+
+
+def line(state, name, text, metric="-"):
+    print(f'{state} "{name}" {metric} {" ".join(str(text).split())}')
+
+
+def now():
+    forced = os.environ.get("HAVORA_PKI_NOW")
+    if forced:
+        return datetime.datetime.fromisoformat(forced).replace(tzinfo=datetime.timezone.utc)
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def not_after(path):
+    out = subprocess.run(["openssl", "x509", "-noout", "-enddate", "-in", str(path)],
+                         capture_output=True, text=True, timeout=10, check=True).stdout
+    end = datetime.datetime.strptime(out.strip().split("=", 1)[1], "%b %d %H:%M:%S %Y %Z")
+    return end.replace(tzinfo=datetime.timezone.utc)
+
+
+def settings():
+    values = {}
+    for raw in (HOME / "status.env").read_text().splitlines():
+        key, sep, value = raw.partition("=")
+        if sep and not key.startswith("#"):
+            values[key.strip()] = value.strip()
+    return values
+
+
+def fingerprint(path):
+    out = subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256", "-in", str(path)],
+                         capture_output=True, text=True, timeout=10, check=True).stdout
+    return out.strip().split("=", 1)[1].replace(":", "").lower()
+
+
+def root():
+    """Root wie in der Antwortdatei (pki.root_fingerprint): CRIT bei Abweichung, WARN ohne Eintrag."""
+    crt = HOME / "ca/certs/root_ca.crt"
+    if not crt.exists():
+        return None
+    actual = fingerprint(crt)
+    wanted = settings().get("ROOT_FINGERPRINT", "")
+    if not wanted:
+        return WARN, f"Fingerabdruck nicht in der Antwortdatei: pki.root_fingerprint: {actual}"
+    if wanted != actual:
+        return CRIT, (f"Root auf dem Server {actual[:16]}… weicht von der Antwortdatei {wanted[:16]}… ab: "
+                      "Geräte vertrauen ihr nicht; Backup zurückspielen oder Antwortdatei und Verteilung ändern")
+    return OK, f"wie in der Antwortdatei (SHA-256 {actual[:16]}…)"
+
+
+def intermediate():
+    crt = HOME / "ca/certs/intermediate_ca.crt"
+    if not crt.exists():
+        return WARN, "eigene CA noch nicht eingerichtet: havora-pki init", "-"
+    end = not_after(crt)
+    days = int((end - now()).total_seconds() // 86400)
+    state = CRIT if days < CRIT_DAYS else WARN if days < WARN_DAYS else OK
+    hint = " – erneuern: havora-pki renew-intermediate (Wiederherstellungsschlüssel)" if state else ""
+    root_days = int((not_after(HOME / "ca/certs/root_ca.crt") - now()).total_seconds() // 86400)
+    return state, (f"gültig bis {end:%Y-%m-%d} ({days} Tage){hint}; Root noch {root_days} Tage"), \
+        f"days={days};{WARN_DAYS};{CRIT_DAYS}"
+
+
+def acme():
+    root = HOME / "ca/certs/root_ca.crt"
+    if not root.exists():
+        return None
+    url = settings().get("ACME_URL", "https://127.0.0.1:9000/acme/acme/directory")
+    ctx = ssl.create_default_context(cafile=str(root))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+    try:
+        with opener.open(url, timeout=10) as resp:
+            data = json.load(resp)
+    except (OSError, ValueError) as e:
+        return CRIT, f"ACME nicht erreichbar ({url}): {e}"
+    if "newOrder" not in data:
+        return CRIT, f"Antwort ohne newOrder: {url}"
+    return OK, f"erreichbar, Geräte im internen Netz: https://{settings().get('CA_HOST', 'ca')}/acme/devices/directory"
+
+
+def current_key_id():
+    forced = os.environ.get("HAVORA_PKI_KEY_ID")
+    if forced is not None:
+        return forced or None
+    pool = None
+    try:
+        for raw in open(UNLOCK_CONF):
+            key, _, value = raw.strip().partition("=")
+            if key == "POOL":
+                pool = value.strip("'\"")
+    except OSError:
+        return None
+    if not pool:
+        return None
+    out = subprocess.run(["zfs", "get", "-H", "-o", "value", "org.havora:key-id", f"{pool}/hv"],
+                         capture_output=True, text=True, timeout=10)
+    value = out.stdout.strip()
+    return value if out.returncode == 0 and value not in ("", "-") else None
+
+
+def root_key():
+    kid_file = HOME / "root/recovery-id"
+    if not kid_file.exists():
+        return None
+    stored = kid_file.read_text().strip()
+    current = current_key_id()
+    if current is None:
+        return OK, f"verschlüsselt mit dem Wiederherstellungsschlüssel {stored} (heutige Kennung unbekannt)"
+    if current != stored:
+        return WARN, (f"noch mit dem alten Wiederherstellungsschlüssel {stored} verschlüsselt, heute {current}: "
+                      "havora-pki rewrap")
+    return OK, f"verschlüsselt mit dem Wiederherstellungsschlüssel {stored}"
+
+
+def check(name, fn):
+    try:
+        result = fn()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        result = (UNKNOWN, f"nicht prüfbar: {e}")
+    if result is not None:
+        line(result[0], name, result[1], result[2] if len(result) > 2 else "-")
+
+
+def main():
+    check("PKI Root", root)
+    check("PKI Zwischen-CA", intermediate)
+    check("PKI ACME", acme)
+    check("PKI Root-Schlüssel", root_key)
+
+
+if __name__ == "__main__":
+    main()

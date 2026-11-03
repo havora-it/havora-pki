@@ -1,0 +1,662 @@
+#!/usr/bin/python3
+"""havora-pki: eigene Zertifizierungsstelle des Servers (ADR 0027), als root.
+
+  havora-pki init [--key-file DATEI|-]
+        Root-CA (15 Jahre) und Zwischen-CA (5 Jahre, Name Constraints auf die
+        Domains des Kunden) erzeugen, step-ca starten, Root in den
+        Zertifikatsspeicher des Servers. Der Root-Schlüssel liegt nur
+        verschlüsselt mit dem Wiederherstellungsschlüssel (ADR 0025) unter
+        /srv/hv/pki/root; der Schlüssel kommt wie bei havora recovery print
+        über Clevis bzw. aus --key-file (Installer). Nicht interaktiv; ist die
+        CA schon eingerichtet, ändert init nichts.
+  havora-pki renew-intermediate [--code-file DATEI|-]
+        Neue Zwischen-CA mit der Root signieren; fragt den
+        Wiederherstellungsschlüssel ab (Ausdruck, wie havora unlock --recovery).
+  havora-pki rewrap [--code-file DATEI|-]
+        Root-Schlüssel nach einem Schlüsselwechsel (havora recovery
+        rotate-key) mit dem heutigen Wiederherstellungsschlüssel neu
+        verschlüsseln; fragt den alten ab. Läuft sonst automatisch im Hook
+        von rotate-key.
+  havora-pki export [--format pem|der|mobileconfig|gpo] [-o DATEI]
+        Root-Zertifikat zum Verteilen: PEM, DER (Windows, Android),
+        Konfigurationsprofil für Apple (unsigniert) oder JSON für
+        samba-tool gpo load (vertrauenswürdige Stammzertifizierungsstellen).
+  havora-pki trust
+        Root in den Zertifikatsspeicher des Servers (update-ca-certificates)
+        und Container neu starten, die ihn einbinden.
+  havora-pki info
+        Root, Zwischen-CA, Laufzeiten und Name Constraints anzeigen.
+
+Details: man havora-pki.
+"""
+import argparse
+import base64
+import datetime
+import hashlib
+import ipaddress
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+
+CONF = Path(os.environ.get("HAVORA_PKI_CONF", "/etc/havora/pki.json"))
+HOME = Path(os.environ.get("HAVORA_PKI_HOME", "/srv/hv/pki"))
+TRUST_DIR = Path(os.environ.get("HAVORA_PKI_TRUST_DIR", "/etc/havora/pki"))
+HOST_STORE = Path(os.environ.get("HAVORA_PKI_HOST_STORE", "/usr/local/share/ca-certificates"))
+QUADLETS = Path(os.environ.get("HAVORA_PKI_QUADLETS", "/etc/containers/systemd/users"))
+BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+UNIT = "havora-pki-step-ca.service"
+USER = "hv-pki"
+# Container-Nutzer step (UID 1000 im Image) = hv-pki (UserNS=keep-id)
+ROOT_CRT = "ca/certs/root_ca.crt"
+INT_CRT = "ca/certs/intermediate_ca.crt"
+INT_KEY = "ca/secrets/intermediate_ca_key"
+PASSWORD = "ca/secrets/password"
+ROOT_KEY = "root/root_ca_key.enc"
+ROOT_KID = "root/recovery-id"
+# PBKDF2 für den Root-Schlüssel (PKCS#8, AES-256-CBC). Der
+# Wiederherstellungsschlüssel hat 256 Bit Zufall, die Iterationen bremsen
+# keinen Angreifer merklich; Standard von OpenSSL
+PBKDF2_ITER = "600000"
+# Interne Adressen, für die die CA Zertifikate ausstellen darf (Name
+# Constraints): Loopback, RFC 1918, ULA
+PERMITTED_IPS = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7"]
+DAY = 86400
+
+
+class PkiError(Exception):
+    pass
+
+
+# --- Hilfen -----------------------------------------------------------------
+
+def run(argv, data=None, pass_fds=(), what=None):
+    """Bytes rein, Bytes raus; im Fehler nur stderr."""
+    try:
+        result = subprocess.run(argv, input=data, capture_output=True, check=False, pass_fds=pass_fds)
+    except FileNotFoundError as e:
+        raise PkiError(f"Befehl fehlt: {argv[0]}") from e
+    if result.returncode != 0:
+        raise PkiError(f"{what or argv[0]} gescheitert: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
+
+
+def secret_fd(value):
+    """Geheimnis als Lesedatei (Pipe) für openssl -pass fd:N: nie als Argument, nie auf Platte."""
+    r, w = os.pipe()
+    os.write(w, value.encode() + b"\n")
+    os.close(w)
+    return r
+
+
+def openssl_with_secret(argv, value, flag, what):
+    fd = secret_fd(value)
+    try:
+        return run(["openssl"] + argv + [flag, f"fd:{fd}"], pass_fds=(fd,), what=what)
+    finally:
+        os.close(fd)
+
+
+def read_conf(path=CONF):
+    try:
+        return json.loads(Path(path).read_text())
+    except FileNotFoundError as e:
+        raise PkiError(f"{path} fehlt: havora apply ausführen (Modul pki)") from e
+
+
+def ram_dir():
+    """Arbeitsverzeichnis im RAM (tmpfs), 0700: Root-Schlüssel nie auf eine Platte."""
+    for base in ("/dev/shm", "/run"):
+        if os.path.isdir(base):
+            fs = run(["stat", "-f", "-c", "%T", base]).decode().strip()
+            if fs in ("tmpfs", "ramfs"):
+                return tempfile.mkdtemp(prefix="havora-pki.", dir=base)
+    if os.environ.get("HAVORA_PKI_ALLOW_DISK_TMP") == "1":   # nur Tests
+        return tempfile.mkdtemp(prefix="havora-pki.")
+    raise PkiError("kein tmpfs für den Root-Schlüssel gefunden (/dev/shm, /run)")
+
+
+def wipe(directory):
+    """Dateien überschreiben, dann löschen (tmpfs: nur noch im RAM)."""
+    for path in Path(directory).glob("*"):
+        try:
+            size = path.stat().st_size
+            with open(path, "r+b") as f:
+                f.write(b"\0" * size)
+        except OSError:
+            pass
+    shutil.rmtree(directory, ignore_errors=True)
+
+
+def subject_value(text):
+    """Name für -subj: Trenn- und Steuerzeichen raus."""
+    return re.sub(r"[/\\+=,\x00-\x1f]", " ", text).strip()[:60] or "Havora"
+
+
+def owner():
+    user = pwd.getpwnam(os.environ.get("HAVORA_PKI_USER", USER))
+    return user.pw_uid, user.pw_gid
+
+
+def write(path, data, mode, uid_gid=None):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        if uid_gid:
+            os.chown(tmp, *uid_gid)
+        os.rename(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+# --- Zertifikate ------------------------------------------------------------
+
+def name_constraints(conf):
+    """Abschnitt [nc] der OpenSSL-Erweiterungen: erlaubte DNS-Namen und interne Adressen."""
+    lines = []
+    for i, name in enumerate(conf["domains"]):
+        lines.append(f"permitted;DNS.{i} = {name}")
+    for i, net in enumerate(conf.get("permitted_ips", PERMITTED_IPS)):
+        n = ipaddress.ip_network(net)
+        lines.append(f"permitted;IP.{i} = {n.network_address}/{n.netmask}")
+    return "\n".join(lines)
+
+
+def extensions(conf):
+    return ("[req]\n"
+            "distinguished_name = dn\n"
+            "[dn]\n"
+            "[root]\n"
+            "basicConstraints = critical,CA:TRUE\n"
+            "keyUsage = critical,keyCertSign,cRLSign\n"
+            "subjectKeyIdentifier = hash\n"
+            # Auch die Root beschränkt (Entscheidung 2026-11-01): Selbst eine
+            # mit ihrem Schlüssel neu ausgestellte Zwischen-CA ohne
+            # Beschränkung gilt nur für die Domains des Kunden
+            "nameConstraints = critical,@nc\n"
+            "[intermediate]\n"
+            "basicConstraints = critical,CA:TRUE,pathlen:0\n"
+            "keyUsage = critical,digitalSignature,keyCertSign,cRLSign\n"
+            "extendedKeyUsage = serverAuth,clientAuth\n"
+            "subjectKeyIdentifier = hash\n"
+            "authorityKeyIdentifier = keyid:always\n"
+            "nameConstraints = critical,@nc\n"
+            "[nc]\n" + name_constraints(conf) + "\n")
+
+
+def make_root(tmp, conf):
+    """Root-Schlüssel (P-256) und selbst signiertes Root-Zertifikat im tmpfs."""
+    key, crt = f"{tmp}/root.key", f"{tmp}/root.crt"
+    run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", key],
+        what="Root-Schlüssel")
+    os.chmod(key, 0o600)
+    Path(f"{tmp}/ext.cnf").write_text(extensions(conf))
+    org = subject_value(conf["organization"])
+    run(["openssl", "req", "-x509", "-new", "-utf8", "-key", key, "-sha256", "-days", str(conf["root_days"]),
+         "-subj", f"/O={org}/CN={org} Root-CA", "-config", f"{tmp}/ext.cnf",
+         "-extensions", "root", "-out", crt], what="Root-Zertifikat")
+    return key, crt
+
+
+def make_intermediate(tmp, conf, root_key, root_crt, password):
+    """Zwischen-CA: neuer Schlüssel (verschlüsselt mit dem Passwort von step-ca), signiert von der Root."""
+    key, csr, crt = f"{tmp}/int.key", f"{tmp}/int.csr", f"{tmp}/int.crt"
+    run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", key],
+        what="Schlüssel der Zwischen-CA")
+    os.chmod(key, 0o600)
+    Path(f"{tmp}/ext.cnf").write_text(extensions(conf))
+    org = subject_value(conf["organization"])
+    run(["openssl", "req", "-new", "-utf8", "-key", key, "-subj", f"/O={org}/CN={org} Zwischen-CA",
+         "-config", f"{tmp}/ext.cnf", "-out", csr], what="Zertifikatsanfrage der Zwischen-CA")
+    serial = "0x" + os.urandom(16).hex()
+    run(["openssl", "x509", "-req", "-in", csr, "-CA", root_crt, "-CAkey", root_key, "-set_serial", serial,
+         "-sha256", "-days", str(conf["intermediate_days"]), "-extfile", f"{tmp}/ext.cnf",
+         "-extensions", "intermediate", "-out", crt], what="Signieren der Zwischen-CA")
+    encrypted = openssl_with_secret(["pkcs8", "-topk8", "-v2", "aes-256-cbc", "-in", key], password, "-passout",
+                                    "Verschlüsseln des Schlüssels der Zwischen-CA")
+    return Path(crt).read_bytes(), encrypted
+
+
+def encrypt_root_key(key_path, recovery_key):
+    return openssl_with_secret(["pkcs8", "-topk8", "-v2", "aes-256-cbc", "-iter", PBKDF2_ITER, "-in", key_path],
+                               recovery_key, "-passout", "Verschlüsseln des Root-Schlüssels")
+
+
+def decrypt_root_key(home, recovery_key, out):
+    data = openssl_with_secret(["pkcs8", "-in", str(home / ROOT_KEY)], recovery_key, "-passin",
+                               "Entschlüsseln des Root-Schlüssels (falscher Wiederherstellungsschlüssel?)")
+    write(out, data, 0o600)
+    return out
+
+
+def cert_info(path):
+    """Ablauf, Fingerabdruck (SHA-256), Subject eines Zertifikats."""
+    out = run(["openssl", "x509", "-noout", "-enddate", "-subject", "-fingerprint", "-sha256", "-nameopt", "utf8",
+               "-in", str(path)], what=f"Lesen von {path}").decode()
+    info = {}
+    for line in out.splitlines():
+        key, _, value = line.partition("=")
+        info[key.strip()] = value.strip()
+    end = datetime.datetime.strptime(info["notAfter"], "%b %d %H:%M:%S %Y %Z").replace(tzinfo=datetime.timezone.utc)
+    fp = next(v for k, v in info.items() if k.lower().startswith("sha256 fingerprint"))
+    return {"not_after": end, "fingerprint": fp.replace(":", "").lower(), "subject": info.get("subject", "")}
+
+
+def verify_chain(root, intermediate):
+    run(["openssl", "verify", "-x509_strict", "-CAfile", str(root), str(intermediate)],
+        what="Prüfen der Zwischen-CA gegen die Root")
+
+
+# --- Wiederherstellungsschlüssel (havora-core, ADR 0025) --------------------
+
+# Bibliothek von havora-core (Startprogramm havora: /usr/share/havora-core)
+CORE_LIB = os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core")
+
+
+def recovery_module():
+    if CORE_LIB not in sys.path:
+        sys.path.insert(0, CORE_LIB)
+    try:
+        from havora import recovery, recovery_cli
+    except ImportError as e:
+        raise PkiError("havora-core fehlt (Python-Modul havora)") from e
+    return recovery, recovery_cli
+
+
+def current_recovery_key(key_file=None):
+    """Heutiger Wiederherstellungsschlüssel wie bei havora recovery print: Clevis bzw. --key-file, geprüft."""
+    recovery, _ = recovery_module()
+    conf = recovery.read_conf()
+    dataset = recovery.dataset_from(None, conf)
+    key = recovery.wrapping_key(dataset, conf, key_file, sys.stdin)
+    return key, recovery.key_id(key)
+
+
+def entered_recovery_key(code_file, check=True):
+    """Wiederherstellungsschlüssel vom Ausdruck (Eingabe wie havora unlock --recovery)."""
+    recovery, recovery_cli = recovery_module()
+    args = argparse.Namespace(code_file=code_file)
+    if check:
+        dataset = recovery.dataset_from(None, recovery.read_conf())
+        key = recovery_cli.prompt_recovery_key(args, dataset)
+    else:
+        key = recovery_cli.read_recovery_key(args)
+    return key, recovery.key_id(key)
+
+
+# --- Befehle ----------------------------------------------------------------
+
+def initialized(home=HOME):
+    return (home / INT_CRT).exists() and (home / ROOT_KEY).exists()
+
+
+def expected_fingerprint(conf):
+    return (conf.get("root_fingerprint") or "").replace(":", "").lower()
+
+
+def cmd_init(args, home=HOME):
+    conf = read_conf()
+    wanted = expected_fingerprint(conf)
+    if initialized(home):
+        actual = cert_info(home / ROOT_CRT)["fingerprint"]
+        if wanted and actual != wanted:
+            raise PkiError(f"Root auf dem Server ({actual}) weicht von pki.root_fingerprint ({wanted}) ab; "
+                           "nichts geändert")
+        print(f"havora-pki: CA schon eingerichtet ({home / ROOT_CRT}), nichts geändert")
+        trust(home)
+        return 0
+    if wanted:
+        raise PkiError(f"die Antwortdatei erwartet die Root {wanted} (pki.root_fingerprint), auf dem Server ist "
+                       "keine: Backup von <pool>/hv/pki zurückspielen. Eine neue Root nur, wenn sie gewollt ist: "
+                       "Eintrag entfernen, init, neuen Fingerabdruck eintragen und die Root neu verteilen")
+    password_file = home / PASSWORD
+    if not password_file.exists():
+        raise PkiError(f"{password_file} fehlt: erst havora apply (Modul pki)")
+    password = password_file.read_text().strip()
+    recovery_key, kid = current_recovery_key(args.key_file)
+    uid_gid = owner()
+    tmp = ram_dir()
+    try:
+        root_key, root_crt = make_root(tmp, conf)
+        int_crt, int_key = make_intermediate(tmp, conf, root_key, root_crt, password)
+        enc_root = encrypt_root_key(root_key, recovery_key)
+        verify_chain(root_crt, f"{tmp}/int.crt")
+        root_pem = Path(root_crt).read_bytes()
+        (home / "root").mkdir(mode=0o700, exist_ok=True)
+        os.chmod(home / "root", 0o700)
+        write(home / ROOT_KEY, enc_root, 0o600)
+        write(home / ROOT_KID, (kid + "\n").encode(), 0o644)
+        for d in ("ca", "ca/certs", "ca/secrets", "ca/db", "ca/config"):
+            (home / d).mkdir(exist_ok=True)
+            os.chown(home / d, *uid_gid)
+        os.chmod(home / "ca/secrets", 0o700)
+        write(home / ROOT_CRT, root_pem, 0o644, uid_gid)
+        write(home / INT_KEY, int_key, 0o600, uid_gid)
+        write(home / INT_CRT, int_crt, 0o644, uid_gid)
+    finally:
+        wipe(tmp)
+    info = cert_info(home / ROOT_CRT)
+    log(f"CA eingerichtet: Root {info['fingerprint'][:16]}…, Root-Schlüssel verschlüsselt mit "
+        f"Wiederherstellungsschlüssel {kid}")
+    trust(home)
+    start(restart=True)
+    print(f"havora-pki: CA eingerichtet. Root-CA SHA-256 {info['fingerprint']}, gültig bis "
+          f"{info['not_after']:%Y-%m-%d}. Root-Schlüssel nur verschlüsselt mit dem Wiederherstellungsschlüssel "
+          f"{kid}. Verteilen: havora-pki export\n"
+          f"In die Antwortdatei eintragen:\n  pki:\n    root_fingerprint: {info['fingerprint']}")
+    return 0
+
+
+def cmd_renew_intermediate(args, home=HOME):
+    conf = read_conf()
+    if not initialized(home):
+        raise PkiError("CA noch nicht eingerichtet: havora-pki init")
+    password = (home / PASSWORD).read_text().strip()
+    stored_kid = (home / ROOT_KID).read_text().strip()
+    print(f"Der Root-Schlüssel ist mit dem Wiederherstellungsschlüssel {stored_kid} verschlüsselt.", file=sys.stderr)
+    recovery_key, kid = entered_recovery_key(args.code_file, check=False)
+    if kid != stored_kid:
+        raise PkiError(f"eingegeben: Schlüssel {kid}, gebraucht wird {stored_kid}")
+    uid_gid = owner()
+    tmp = ram_dir()
+    try:
+        root_key = decrypt_root_key(home, recovery_key, f"{tmp}/root.key")
+        int_crt, int_key = make_intermediate(tmp, conf, root_key, str(home / ROOT_CRT), password)
+        verify_chain(home / ROOT_CRT, f"{tmp}/int.crt")
+        stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        for rel in (INT_CRT, INT_KEY):
+            if (home / rel).exists():
+                shutil.copy2(home / rel, home / f"{rel}.{stamp}")
+        write(home / INT_KEY, int_key, 0o600, uid_gid)
+        write(home / INT_CRT, int_crt, 0o644, uid_gid)
+    finally:
+        wipe(tmp)
+    info = cert_info(home / INT_CRT)
+    log(f"Zwischen-CA erneuert, gültig bis {info['not_after']:%Y-%m-%d}")
+    start(restart=True)
+    print(f"havora-pki: neue Zwischen-CA, gültig bis {info['not_after']:%Y-%m-%d}; step-ca neu gestartet. "
+          "Die Root bleibt, auf den Geräten ist nichts zu tun.")
+    return 0
+
+
+def rewrap(home, old_key, new_key, new_kid):
+    tmp = ram_dir()
+    try:
+        plain = decrypt_root_key(home, old_key, f"{tmp}/root.key")
+        enc = encrypt_root_key(plain, new_key)
+        write(home / ROOT_KEY, enc, 0o600)
+        write(home / ROOT_KID, (new_kid + "\n").encode(), 0o644)
+    finally:
+        wipe(tmp)
+    log(f"Root-Schlüssel neu verschlüsselt mit Wiederherstellungsschlüssel {new_kid}")
+
+
+def cmd_rewrap(args, home=HOME):
+    if not (home / ROOT_KEY).exists():
+        print("havora-pki: kein Root-Schlüssel, nichts zu tun")
+        return 0
+    stored_kid = (home / ROOT_KID).read_text().strip()
+    if args.hook:
+        # Hook von havora recovery rotate-key: alter und neuer Schlüssel je
+        # eine Zeile auf stdin (nie als Argument)
+        recovery, _ = recovery_module()
+        lines = sys.stdin.read().split()
+        if len(lines) != 2:
+            raise PkiError("Hook: erwartet alten und neuen Schlüssel auf stdin")
+        old, new = (recovery.normalize_key(x) for x in lines)
+        if recovery.key_id(old) != stored_kid:
+            raise PkiError(f"Root-Schlüssel ist mit {stored_kid} verschlüsselt, nicht mit dem alten Schlüssel "
+                           f"{recovery.key_id(old)}: havora-pki rewrap von Hand")
+        rewrap(home, old, new, recovery.key_id(new))
+        print(f"havora-pki: Root-Schlüssel jetzt mit {recovery.key_id(new)} verschlüsselt")
+        return 0
+    new, new_kid = current_recovery_key(args.key_file)
+    if new_kid == stored_kid:
+        print(f"havora-pki: Root-Schlüssel ist schon mit dem heutigen Schlüssel {new_kid} verschlüsselt")
+        return 0
+    print(f"Der Root-Schlüssel ist noch mit dem alten Wiederherstellungsschlüssel {stored_kid} verschlüsselt: "
+          "bitte den alten Ausdruck eingeben.", file=sys.stderr)
+    old, old_kid = entered_recovery_key(args.code_file, check=False)
+    if old_kid != stored_kid:
+        raise PkiError(f"eingegeben: Schlüssel {old_kid}, gebraucht wird {stored_kid}")
+    rewrap(home, old, new, new_kid)
+    print(f"havora-pki: Root-Schlüssel jetzt mit {new_kid} verschlüsselt")
+    return 0
+
+
+def mobileconfig(der, conf, fingerprint):
+    """Konfigurationsprofil (Apple) mit der Root als vertrauenswürdige Wurzel (unsigniert)."""
+    ns = uuid.UUID("6b7b4d39-7d0b-4bb0-9a1c-5d1e3c0f2a11")
+    profile_uuid = uuid.uuid5(ns, "profile:" + fingerprint)
+    payload_uuid = uuid.uuid5(ns, "payload:" + fingerprint)
+    org = xml_escape(conf["organization"])
+    ident = "de.havora-it.pki." + re.sub(r"[^a-z0-9.-]", "-", conf["domains"][0].lower())
+    data = base64.encodebytes(der).decode()
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadCertificateFileName</key>
+			<string>havora-root-ca.cer</string>
+			<key>PayloadContent</key>
+			<data>
+{data}			</data>
+			<key>PayloadDescription</key>
+			<string>Root-CA von {org} (Havora Workspace)</string>
+			<key>PayloadDisplayName</key>
+			<string>{org} Root-CA</string>
+			<key>PayloadIdentifier</key>
+			<string>{ident}.root</string>
+			<key>PayloadType</key>
+			<string>com.apple.security.root</string>
+			<key>PayloadUUID</key>
+			<string>{str(payload_uuid).upper()}</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Vertrauen für die Dienste von {org} (SHA-256 {fingerprint})</string>
+	<key>PayloadDisplayName</key>
+	<string>{org}: Root-CA</string>
+	<key>PayloadIdentifier</key>
+	<string>{ident}</string>
+	<key>PayloadOrganization</key>
+	<string>{org}</string>
+	<key>PayloadRemovalDisallowed</key>
+	<false/>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>{str(profile_uuid).upper()}</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>
+"""
+
+
+def xml_escape(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def gpo_blob(der):
+    """Wert Blob der Registry (Root-Speicher): serialisierte Zertifikatseigenschaft CERT_CERT_PROP_ID (0x20)."""
+    return (0x20).to_bytes(4, "little") + (1).to_bytes(4, "little") + len(der).to_bytes(4, "little") + der
+
+
+def gpo_json(der):
+    """Eingabe für samba-tool gpo load: Root in die vertrauenswürdigen Stammzertifizierungsstellen (Computer)."""
+    thumb = hashlib.sha1(der).hexdigest().upper()
+    return [{
+        "keyname": f"Software\\Policies\\Microsoft\\SystemCertificates\\Root\\Certificates\\{thumb}",
+        "valuename": "Blob",
+        "class": "MACHINE",
+        "type": "REG_BINARY",
+        "data": list(gpo_blob(der)),
+    }]
+
+
+def cmd_export(args, home=HOME):
+    crt = home / ROOT_CRT
+    if not crt.exists():
+        raise PkiError("CA noch nicht eingerichtet: havora-pki init")
+    der = run(["openssl", "x509", "-in", str(crt), "-outform", "DER"])
+    if args.format == "pem":
+        data = crt.read_bytes()
+    elif args.format == "der":
+        data = der
+    elif args.format == "mobileconfig":
+        data = mobileconfig(der, read_conf(), cert_info(crt)["fingerprint"]).encode()
+    else:
+        data = (json.dumps(gpo_json(der), indent=1) + "\n").encode()
+        print("Eintragen in eine GPO (auf dem Server, samba-tool von havora-identity läuft im Container,\n"
+              "Inhalt deshalb über stdin):\n"
+              "  samba-tool gpo create 'Havora Root-CA' -U Administrator\n"
+              "  samba-tool gpo load <GPO-GUID> -U Administrator < <diese Datei>\n"
+              "  samba-tool gpo setlink <Domänen-DN> <GPO-GUID> -U Administrator", file=sys.stderr)
+    if args.output and args.output != "-":
+        Path(args.output).write_bytes(data)
+    else:
+        sys.stdout.buffer.write(data)
+    return 0
+
+
+def cmd_info(args, home=HOME):
+    if not (home / ROOT_CRT).exists():
+        print("CA noch nicht eingerichtet (havora-pki init)")
+        return 1
+    root, inter = cert_info(home / ROOT_CRT), cert_info(home / INT_CRT)
+    print(f"Root-CA:     {root['subject']}\n  SHA-256     {root['fingerprint']}\n"
+          f"  gültig bis  {root['not_after']:%Y-%m-%d}")
+    print(f"Zwischen-CA: {inter['subject']}\n  gültig bis  {inter['not_after']:%Y-%m-%d}")
+    nc = run(["openssl", "x509", "-noout", "-ext", "nameConstraints", "-in", str(home / INT_CRT)]).decode()
+    print("  " + "\n  ".join(line.strip() for line in nc.splitlines()[1:] if line.strip()))
+    if (home / ROOT_KID).exists():
+        print(f"Root-Schlüssel verschlüsselt mit Wiederherstellungsschlüssel {(home / ROOT_KID).read_text().strip()}")
+    return 0
+
+
+# --- Vertrauen auf dem Server, step-ca --------------------------------------
+
+def trust(home=HOME):
+    """Root nach /etc/havora/pki/root.pem und in den Speicher des Servers; Container neu starten, die ihn einbinden."""
+    pem = (home / ROOT_CRT).read_bytes()
+    TRUST_DIR.mkdir(parents=True, exist_ok=True)
+    changed = False
+    target = TRUST_DIR / "root.pem"
+    if not target.exists() or target.read_bytes() != pem:
+        write(target, pem, 0o644)
+        changed = True
+    host = HOST_STORE / "havora-pki-root.crt"
+    if not host.exists() or host.read_bytes() != pem:
+        write(host, pem, 0o644)
+        changed = True
+    if changed:
+        run(["update-ca-certificates"], what="update-ca-certificates")
+        restart_bundle_users()
+    return changed
+
+
+def bundle_units(quadlets=QUADLETS):
+    """(Nutzer-UID, Unit) aller Container, die das Zertifikats-Bundle des Servers einbinden."""
+    found = []
+    for path in sorted(Path(quadlets).glob("*/*.container")):
+        if any(line.startswith("Volume=") and BUNDLE in line for line in path.read_text().splitlines()):
+            found.append((path.parent.name, path.stem + ".service"))
+    return found
+
+
+def restart_bundle_users():
+    """Eingebundene Dateien behalten nach update-ca-certificates den alten Inhalt: neu starten (falls aktiv)."""
+    for uid, unit in bundle_units():
+        try:
+            name = pwd.getpwuid(int(uid)).pw_name
+        except (KeyError, ValueError):
+            continue
+        subprocess.run(["systemctl", "--user", "-M", f"{name}@", "try-restart", unit], check=False)
+
+
+def start(restart=False):
+    try:
+        uid = owner()[0]
+    except KeyError:
+        return
+    state = subprocess.run(["systemctl", "is-active", f"user@{uid}.service"], capture_output=True, text=True)
+    if state.stdout.strip() == "active":
+        subprocess.run(["systemctl", "--user", "-M", f"{USER}@", "restart" if restart else "start", UNIT],
+                       check=False)
+
+
+def log(text):
+    try:
+        import syslog
+        syslog.openlog("havora-pki")
+        syslog.syslog(syslog.LOG_NOTICE, text)
+    except OSError:
+        pass
+
+
+def cmd_trust(args, home=HOME):
+    if not (home / ROOT_CRT).exists():
+        print("havora-pki: CA noch nicht eingerichtet (havora-pki init), nichts zu tun")
+        return 0
+    print("havora-pki: Root im Zertifikatsspeicher " + ("eingetragen" if trust(home) else "unverändert"))
+    return 0
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="havora-pki", description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("init")
+    p.add_argument("--key-file", help="Wiederherstellungsschlüssel aus Datei bzw. - für stdin (Installer); "
+                                      "sonst über Clevis")
+    p = sub.add_parser("renew-intermediate")
+    p.add_argument("--code-file", help="Wiederherstellungsschlüssel aus Datei bzw. - für stdin; sonst Eingabe")
+    p = sub.add_parser("rewrap")
+    p.add_argument("--code-file", help="alter Wiederherstellungsschlüssel aus Datei bzw. -")
+    p.add_argument("--key-file", help="heutiger Wiederherstellungsschlüssel aus Datei; sonst über Clevis")
+    p.add_argument("--hook", action="store_true", help="aus havora recovery rotate-key: alt und neu auf stdin")
+    p = sub.add_parser("export")
+    p.add_argument("--format", choices=["pem", "der", "mobileconfig", "gpo"], default="pem")
+    p.add_argument("-o", "--output")
+    sub.add_parser("trust")
+    sub.add_parser("info")
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0 and args.command not in ("export", "info"):
+        print(f"havora-pki {args.command} braucht root-Rechte", file=sys.stderr)
+        return 1
+    commands = {"init": cmd_init, "renew-intermediate": cmd_renew_intermediate, "rewrap": cmd_rewrap,
+                "export": cmd_export, "info": cmd_info,
+                "trust": cmd_trust}
+    try:
+        return commands[args.command](args)
+    except PkiError as e:
+        print(f"havora-pki {args.command}: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:      # HavoraError aus havora-core (Clevis, Eingabe)
+        if type(e).__name__ in ("HavoraError", "CodeError"):
+            print(f"havora-pki {args.command}: {e}", file=sys.stderr)
+            return 1
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

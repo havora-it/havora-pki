@@ -1,0 +1,24 @@
+Source: havora-pki
+Section: admin
+Priority: optional
+Maintainer: Thorsten Spille <thorsten.spille@gmail.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Homepage: https://code.bashclub.org/freehold-office/freehold-pki
+Vcs-Git: https://code.bashclub.org/freehold-office/freehold-pki.git
+Vcs-Browser: https://code.bashclub.org/freehold-office/freehold-pki
+Rules-Requires-Root: no
+
+Package: havora-pki
+Architecture: all
+Depends: havora-core (>= 0.40.0), havora-host (>= 0.40.0), havora-proxy (>= 0.12.0), podman, python3, openssl, ca-certificates, ${misc:Depends}
+Description: Havora Workspace – eigene Zertifizierungsstelle (step-ca)
+ Eigene CA des Servers auf Basis von step-ca, rootless im Container des
+ Dienstnutzers hv-pki: ACME-Server für havora-proxy und Geräte im internen
+ Netz (ca.<domain>, nur intern). Basismodul, Pflicht bei lokaler Domain
+ (z. B. firma.internal), sonst Alternative zu Let's Encrypt.
+ .
+ Root-CA 15 Jahre, Schlüssel nur verschlüsselt mit dem
+ Wiederherstellungsschlüssel des Servers; Zwischen-CA 5 Jahre mit Name
+ Constraints auf die Domains des Kunden. havora-pki init, renew-intermediate,
+ rewrap, export (PEM, DER, Apple-Profil, GPO), Status für Checkmk.
