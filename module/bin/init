@@ -5,4 +5,8 @@
 # Datasets wie bei havora recovery print. Idempotent (havora-pki init
 # ändert eine eingerichtete CA nicht).
 set -eu
-exec /usr/sbin/havora-pki init
+/usr/sbin/havora-pki init
+# havora-pki-trust.service (enable) hat apply vorher ohne Root gestartet,
+# die Bedingung schlug fehl: jetzt starten, sonst stünde es beim nächsten
+# apply wieder an (Idempotenz). Trägt nichts neu ein, init hat es getan
+systemctl start havora-pki-trust.service

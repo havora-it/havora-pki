@@ -92,7 +92,10 @@ def test_internal_name_and_init_hook():
     assert META["internal_hostnames"] == ["ca"] and "ca" not in META.get("hostnames", [])
     hook = META["hooks"]["apply"]
     assert hook["run"] == "bin/init" and os.access(MODULE / hook["run"], os.X_OK)
-    assert "/usr/sbin/havora-pki init" in (MODULE / hook["run"]).read_text()
+    script = (MODULE / hook["run"]).read_text()
+    assert "/usr/sbin/havora-pki init" in script
+    # Unit aus enable, die apply vor dem Hook ohne Root erfolglos gestartet hat
+    assert "systemctl start havora-pki-trust.service" in script
     # gleiche Bedingung wie der Hinweis: nur solange die Zwischen-CA fehlt
     assert hook["when"] == META["notices"][0]["when"] == "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
 
