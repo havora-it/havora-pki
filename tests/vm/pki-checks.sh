@@ -237,10 +237,14 @@ ldaps)
 	wait_for 300 sh -c "systemctl start havora-identity-certsync.service; openssl x509 -noout -issuer -in $tls/cert.pem | grep -q Zwischen-CA"
 	cmp "$tls/ca.pem" "$root_pem"
 	[ "$(stat -c %a "$tls/key.pem")" = 600 ]
-	out=$(wait_for 60 sh -c "openssl s_client -connect 127.0.0.1:636 -servername dc.ad.$domain -CAfile $root_pem -verify_return_error -verify_hostname dc.ad.$domain </dev/null 2>/dev/null | grep -q 'Verify return code: 0'" && echo ok)
-	[ "$out" = ok ] || { openssl s_client -connect 127.0.0.1:636 -CAfile "$root_pem" </dev/null 2>&1 | grep -E 'issuer|Verify' | head -5; exit 1; }
-	issuer=$(openssl s_client -connect 127.0.0.1:636 </dev/null 2>/dev/null | openssl x509 -noout -issuer)
-	echo "OK LDAPS 636: dc.ad.$domain, $issuer, gegen die Root geprüft"
+	# Der DC veröffentlicht 636 nur auf der internen Adresse (facts.service_ip),
+	# nicht auf 127.0.0.1: über den Namen wie ein Client
+	dc=$(dig +short @127.0.0.1 "dc.ad.$domain" A | head -1)
+	[ -n "$dc" ] || { echo "dc.ad.$domain löst nicht auf"; exit 1; }
+	out=$(wait_for 60 sh -c "openssl s_client -connect $dc:636 -servername dc.ad.$domain -CAfile $root_pem -verify_return_error -verify_hostname dc.ad.$domain </dev/null 2>/dev/null | grep -q 'Verify return code: 0'" && echo ok)
+	[ "$out" = ok ] || { openssl s_client -connect "$dc:636" -CAfile "$root_pem" </dev/null 2>&1 | grep -E 'issuer|Verify' | head -5; exit 1; }
+	issuer=$(openssl s_client -connect "$dc:636" </dev/null 2>/dev/null | openssl x509 -noout -issuer)
+	echo "OK LDAPS $dc:636: dc.ad.$domain, $issuer, gegen die Root geprüft"
 	test -f "$tls/samba-selbstsigniert/cert.pem" && echo "OK selbst signiertes Original gesichert"
 	;;
 fingerabdruck)
