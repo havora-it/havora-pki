@@ -10,7 +10,7 @@ customer:
 domain:
   primary: firma.internal
   mode: local
-  # erste eigene Adresse in access.internal_networks (10.91.0.199)
+  # erste eigene Adresse in access.internal_networks (IP der Test-VM)
   internal_address: lan
 # Pflicht und Standard bei local; ausdrücklich, wie es havora-einrichten schreibt
 certificates: pki

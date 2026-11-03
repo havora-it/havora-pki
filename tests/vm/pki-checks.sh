@@ -12,6 +12,8 @@ ns=extern
 host4=192.0.2.1
 root_pem=/etc/havora/pki/root.pem
 home=/srv/hv/pki
+# internal_address lan: erste eigene Adresse im Testnetz 10.91.0.0/24
+lan=$(ip -4 -o addr show | awk '$4 ~ /^10\.91\.0\./ { sub("/.*", "", $4); print $4; exit }')
 
 wait_for() {
 	local secs=$1
@@ -80,14 +82,14 @@ dns)
 	# unbound: Namen der lokalen Domain auf internal_address, Rest NXDOMAIN
 	for n in vault sso admin ca hv; do
 		a=$(dig +short @127.0.0.1 "$n.$domain" A)
-		[ "$a" = 10.91.0.199 ] || { echo "$n.$domain → '$a'"; exit 1; }
+		[ "$a" = "$lan" ] || { echo "$n.$domain → '$a'"; exit 1; }
 	done
-	[ "$(dig +short @127.0.0.1 "$domain" A)" = 10.91.0.199 ] || exit 1
+	[ "$(dig +short @127.0.0.1 "$domain" A)" = "$lan" ] || exit 1
 	dig @127.0.0.1 "gibtsnicht.$domain" A | grep -q 'status: NXDOMAIN' || exit 1
-	[ "$(dig +short @127.0.0.1 "dc.ad.$domain" A)" = 10.91.0.199 ] || { echo "dc.ad.$domain"; exit 1; }
+	[ "$(dig +short @127.0.0.1 "dc.ad.$domain" A)" = "$lan" ] || { echo "dc.ad.$domain"; exit 1; }
 	# AD-Zone weiter beim DC (Stub-Zone von havora-identity)
 	dig +short @127.0.0.1 "_ldap._tcp.ad.$domain" SRV | grep -q "dc.ad.$domain" || { echo "SRV _ldap._tcp fehlt"; exit 1; }
-	echo "OK vault, sso, admin, ca, hv, $domain und dc.ad.$domain → 10.91.0.199 (internal_address lan); unbekannte Namen NXDOMAIN; AD-Zone über den DC (SRV)"
+	echo "OK vault, sso, admin, ca, hv, $domain und dc.ad.$domain → $lan (internal_address lan); unbekannte Namen NXDOMAIN; AD-Zone über den DC (SRV)"
 	;;
 init-fehlt)
 	havora status --json | python3 -c '
