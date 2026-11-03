@@ -10,6 +10,7 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 | Container | `havora-pki-step-ca` (Image `havora-pki/step-ca:0.30`), `Network=host`, nur `127.0.0.1:9000`, read-only, nur `NET_BIND_SERVICE` (Datei-Capability von step-ca) |
 | ACME | Provisioner `acme` (Server, 30 Tage) und `devices` (Geräte, 365 Tage), nur HTTP-01 |
 | Adresse | `ca.<domain>` über havora-proxy, **nur intern** (WireGuard, `access.internal_networks`), sonst 403 |
+| Seite „Zertifikat einrichten“ | `start.<domain>/zertifikat/` öffentlich (`pki.download: public`, Standard bei öffentlicher Domain) und `ca.<domain>/zertifikat/` intern; Abschnitt unten |
 | Status | `PKI Root` (CRIT bei Abweichung von `pki.root_fingerprint`, WARN ohne Eintrag), `PKI Zwischen-CA` (WARN 90, CRIT 30 Tage vor Ablauf), `PKI ACME`, `PKI Root-Schlüssel` |
 
 ## Schlüssel und Laufzeiten
@@ -38,6 +39,7 @@ pki:
   # server_lifetime: 30d
   # device_lifetime: 365d
   # root_fingerprint: 3fa9…       # nach init eintragen: abweichende Root → validate/apply FEHLER, status CRIT
+  # download: public              # Seite „Zertifikat einrichten“: public | internal | off
 ```
 
 ## Befehle
@@ -48,6 +50,7 @@ havora-pki init                   # von Hand: Root + Zwischen-CA, Root in den Sp
 havora-pki init --key-file -      # Installer: Wiederherstellungsschlüssel auf stdin statt über Clevis
 havora-pki export --format gpo -o root.json    # pem | der | mobileconfig | gpo
 havora-pki info
+havora-pki page                   # Seite „Zertifikat einrichten“ neu schreiben (läuft sonst von selbst)
 havora-pki renew-intermediate     # fragt den Wiederherstellungsschlüssel ab (Ausdruck)
 havora-pki rewrap                 # nach rotate-key ohne Hook: alten Ausdruck eingeben
 ```
@@ -62,6 +65,17 @@ samba-tool gpo create "Havora Root-CA" -U Administrator
 samba-tool gpo load <GPO-GUID> -U Administrator </root/havora-root.json   # samba-tool läuft im Container: Inhalt über stdin
 samba-tool gpo setlink <Domänen-DN> <GPO-GUID> -U Administrator
 ```
+
+## Seite „Zertifikat einrichten“
+
+Statische Seite mit der Root zum Herunterladen und Anleitungen je Gerät (Entscheidung Thorsten 2026-11-03). Kundenanleitung dazu: `kunden/zertifikat-einrichten.md` in freehold-docs.
+
+- **Inhalt:** Fingerabdruck (SHA-256, vier Zeilen zum Vergleichen), Gültigkeit und Name Constraints der Root; Downloads `havora-root-ca.cer` (DER, Windows), `havora-root-ca.mobileconfig` (Profil für iPhone, iPad, Mac) und `havora-root-ca.crt` (PEM, Android, Linux, Firefox); Anleitungen für Windows ohne Domäne, macOS, iOS/iPadOS, Android, Linux (Debian/Ubuntu, Fedora) und Firefox mit eigenem Speicher.
+- **Gerät erkennen:** `zertifikat.js` (eigene Datei, nichts von außen) erkennt das Betriebssystem am User-Agent, öffnet dessen Anleitung und stellt sie nach oben. Ohne Skript lassen sich alle Anleitungen aufklappen (`<details>`). CSP `default-src 'none'`, Skript, Stil und Schrift nur von der Seite selbst.
+- **Wo:** `pki.download: public` (Standard bei öffentlicher Domain mit Let's Encrypt) öffentlich unter `https://start.<domain>/zertifikat/` mit dem Zertifikat von Let's Encrypt: Der Download ist so ohne Warnung authentisch, auch auf Handys ohne WireGuard. `start.<domain>` ist schon die Willkommensseite der Einladungen (havora-identity); die Site gehört deshalb havora-proxy (ab 0.14.0, `proxy.d/start/`), die Seite ist ein Pfad darin (Rate-Limit 60/min je Adresse). Zusätzlich immer intern unter `https://ca.<domain>/zertifikat/` (`/` leitet dorthin; Rückfall, wenn `start.<domain>` auf Stufe 3 kein Zertifikat von Let's Encrypt hat). `internal` (Standard bei `domain.mode: local` bzw. `certificates: pki`, `public` wirkt dort wie `internal`): nur intern; der Browser warnt beim Aufruf, die Seite sagt das und verlangt den Vergleich mit dem Fingerabdruck auf dem Einrichtungsblatt. `off`: keine Seite.
+- **Dateien:** `havora-pki page` schreibt nach `/var/lib/havora-proxy/www/pki/zertifikat/` (havora-proxy bindet `/var/lib/havora-proxy/www` als `/srv/www` ein) und `/etc/havora/pki/download.json` (Adresse, Fingerabdruck; für andere Module, z. B. das Einrichtungsblatt von havora-identity). Nur geänderte Dateien werden ersetzt; Caddy liefert sie direkt aus.
+- **Aktualisiert:** nach `havora-pki init`, beim Start und bei jeder Änderung von `/etc/havora/pki.json` (`havora-pki-trust.service` mit `havora-pki page`, `reload` in `module.yaml`), also auch nach einem Wechsel der Root (Backup zurückgespielt, neues init).
+- **Apple-Profil unsigniert:** Signieren ginge nur mit einem Zertifikat, dem die Geräte schon vertrauen, also dem von Let's Encrypt für `start.<domain>` bzw. das Wildcard. Dessen Schlüssel liegt bei havora-proxy (auch für DANE/TLSA festgehalten); havora-pki müsste ihn lesen, nur damit iOS „Überprüft“ statt „Nicht überprüft“ anzeigt, und nach jeder Erneuerung (90, bald 45 Tage) neu signieren. Bei lokaler Domain und auf Stufe 3 gibt es kein solches Zertifikat. Die Echtheit sichern schon HTTPS mit Let's Encrypt bzw. der Fingerabdruck; die Seite erklärt den Hinweis „Nicht überprüft“.
 
 ## Bauen und testen
 

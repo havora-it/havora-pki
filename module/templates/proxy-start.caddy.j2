@@ -1,0 +1,15 @@
+# Von havora verwaltet (Modul pki) – nicht von Hand ändern.
+{%- set internal_only = config.domain.mode | default("public") == "local" or config.certificates | default("letsencrypt") == "pki" %}
+{%- set download = config.pki.download | default("internal" if internal_only else "public") %}
+{%- if download == "public" and not internal_only %}
+# Seite „Zertifikat einrichten“ öffentlich unter {{ hostname('start') }}/zertifikat/
+# (pki.download: public, Zertifikat von Let's Encrypt). Die Site gehört
+# havora-proxy (>= 0.14.0); andere Module hängen dort eigene Pfade an.
+# Rate-Limit wie bei der Willkommensseite: 60 Anfragen je Adresse und Minute
+@havora_pki_page path /zertifikat /zertifikat/*
+handle @havora_pki_page {
+	import havora-ratelimit zertifikat 60 1m
+{% include "page.caddy.j2" %}}
+{%- else %}
+# Seite „Zertifikat einrichten“ nicht öffentlich (pki.download: {{ download }}{{ ", lokale Domain bzw. certificates: pki" if internal_only else "" }})
+{%- endif %}

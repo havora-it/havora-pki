@@ -76,6 +76,8 @@ def pki(tmp_path, monkeypatch):
     monkeypatch.setenv("HAVORA_PKI_TRUST_DIR", str(tmp_path / "trust"))
     monkeypatch.setenv("HAVORA_PKI_HOST_STORE", str(tmp_path / "store"))
     monkeypatch.setenv("HAVORA_PKI_QUADLETS", str(tmp_path / "quadlets"))
+    monkeypatch.setenv("HAVORA_PKI_WWW", str(tmp_path / "www" / "pki"))
+    monkeypatch.setenv("HAVORA_PKI_PAGE_SRC", str(ROOT / "module" / "page"))
     cli = load_cli()
     calls = []
     monkeypatch.setattr(cli, "start", lambda restart=False: calls.append(("start", restart)))
@@ -332,3 +334,102 @@ def test_main_needs_root(monkeypatch, capsys):
     assert cli.main(["init"]) == 1
     args = argparse.Namespace()
     assert args is not None
+
+
+# --- Seite „Zertifikat einrichten“ -------------------------------------------
+
+def page_conf(pki, **extra):
+    conf = json.loads(Path(os.environ["HAVORA_PKI_CONF"]).read_text())
+    conf.update(extra)
+    Path(os.environ["HAVORA_PKI_CONF"]).write_text(json.dumps(conf))
+    return conf
+
+
+def test_page_after_init(pki, fake_recovery):
+    """init schreibt die Seite (intern ohne start_host) und download.json für andere Module."""
+    assert pki.main(["init"]) == 0
+    target = pki.tmp / "www" / "pki" / "zertifikat"
+    names = sorted(p.name for p in target.iterdir())
+    assert names == ["havora-root-ca.cer", "havora-root-ca.crt", "havora-root-ca.mobileconfig", "index.html",
+                     "zertifikat.css", "zertifikat.js"]
+    for path in target.iterdir():
+        assert oct(path.stat().st_mode & 0o777) == "0o644"
+    assert oct(target.stat().st_mode & 0o777) == "0o755"
+    fp = pki.cert_info(pki.home / pki.ROOT_CRT)["fingerprint"]
+    # Dateien sind die Root: PEM wie auf dem Server, DER mit demselben Fingerabdruck
+    assert (target / "havora-root-ca.crt").read_bytes() == (pki.home / pki.ROOT_CRT).read_bytes()
+    assert hashlib.sha256((target / "havora-root-ca.cer").read_bytes()).hexdigest() == fp
+    profile = plistlib.loads((target / "havora-root-ca.mobileconfig").read_bytes())
+    assert profile["PayloadContent"][0]["PayloadType"] == "com.apple.security.root"
+    assert hashlib.sha256(profile["PayloadContent"][0]["PayloadContent"]).hexdigest() == fp
+    html = (target / "index.html").read_text()
+    rows = pki.fingerprint_rows(fp)
+    assert len(rows) == 4 and all(len(r) == 23 for r in rows)
+    assert "".join(rows).replace(":", "").lower() == fp
+    for row in rows:
+        assert f"<span>{row}</span>" in html
+    # intern: Warnhinweis und Vergleich mit dem Einrichtungsblatt
+    assert "Hat Ihr Browser beim Öffnen dieser Seite gewarnt?" in html and "Einrichtungsblatt" in html
+    meta = json.loads((pki.tmp / "trust" / "download.json").read_text())
+    assert meta == {"url": "https://ca.firma.internal/zertifikat/", "mode": "internal", "fingerprint": fp,
+                    "not_after": meta["not_after"]}
+
+
+def test_page_html(pki, fake_recovery):
+    """Escaping, keine Inhalte von außen, alle Anleitungen, nur lokales Skript."""
+    page_conf(pki, download="public", start_host="start.firma.de")
+    assert pki.main(["init"]) == 0
+    html = (pki.tmp / "www" / "pki" / "zertifikat" / "index.html").read_text()
+    assert "<title>Zertifikat einrichten · Muster &amp; Söhne/GmbH</title>" in html
+    assert "Muster & Söhne" not in html
+    assert "Hat Ihr Browser" not in html
+    assert '<html lang="de">' in html and 'name="viewport"' in html
+    for os_id in ("windows", "macos", "ios", "android", "linux"):
+        assert f'<details class="os" id="{os_id}"' in html
+    assert 'id="firefox"' in html
+    for name in ("havora-root-ca.cer", "havora-root-ca.crt", "havora-root-ca.mobileconfig"):
+        assert f'href="{name}"' in html
+    # Nichts von außen: keine absoluten Adressen in src/href, nur das eigene Skript
+    import re
+    assert not re.search(r'(src|href)="(https?:)?//', html)
+    assert re.findall(r"<script[^>]*>", html) == ['<script src="zertifikat.js" defer>']
+    assert "<style" not in html and " style=" not in html
+    assert not re.search(r"<[^>]+\son[a-z]+=", html)
+    meta = json.loads((pki.tmp / "trust" / "download.json").read_text())
+    assert meta["url"] == "https://start.firma.de/zertifikat/" and meta["mode"] == "public"
+
+
+def test_page_idempotent_and_off(pki, fake_recovery, capsys):
+    page_conf(pki, download="internal")
+    assert pki.main(["init"]) == 0
+    target = pki.tmp / "www" / "pki" / "zertifikat"
+    (target / "alt.txt").write_text("übrig")
+    assert pki.page(pki.home) is True          # übrige Datei entfernt
+    assert not (target / "alt.txt").exists()
+    mtime = (target / "index.html").stat().st_mtime_ns
+    assert pki.page(pki.home) is False
+    assert (target / "index.html").stat().st_mtime_ns == mtime
+    capsys.readouterr()
+    assert pki.main(["page"]) == 0
+    assert "unverändert: https://ca.firma.internal/zertifikat/" in capsys.readouterr().out
+    page_conf(pki, download="off")
+    assert pki.main(["page"]) == 0
+    assert "abgeschaltet" in capsys.readouterr().out
+    assert not target.exists() and not (pki.tmp / "trust" / "download.json").exists()
+
+
+def test_page_without_ca(pki, capsys):
+    assert pki.main(["page"]) == 0
+    assert "noch nicht eingerichtet" in capsys.readouterr().out
+    assert not (pki.tmp / "www" / "pki" / "zertifikat").exists()
+
+
+def test_page_mode():
+    cli = load_cli()
+    assert cli.page_mode({"download": "public", "start_host": "start.x"}) == "public"
+    assert cli.page_mode({"start_host": "start.x"}) == "public"
+    assert cli.page_mode({"ca_host": "ca.x"}) == "internal"
+    assert cli.page_mode({"download": "off"}) == "off"
+    assert cli.common_name("O = A, CN = A Root-CA", "x") == "A Root-CA"
+    assert cli.common_name("O=Muster, Söhne, CN=Muster Root-CA", "x") == "Muster Root-CA"
+    assert cli.common_name("O = A", "Fallback") == "Fallback"

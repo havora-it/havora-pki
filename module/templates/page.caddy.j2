@@ -1,0 +1,19 @@
+{#- Seite „Zertifikat einrichten“ (havora-pki page): statische Dateien aus
+    /var/lib/havora-proxy/www/pki (im Container /srv/www/pki, havora-proxy
+    >= 0.14.0). Per include in proxy.caddy.j2 (ca.<domain>) und
+    proxy-start.caddy.j2 (start.<domain>), jeweils in einem handle-Block.
+    Kein Skript und keine Stile von außen, nichts in Frames. #}
+		root * /srv/www/pki
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			Referrer-Policy no-referrer
+			Cache-Control no-cache
+		}
+		# Typen, die Geräte zum Einrichten erwarten (Caddy kennt sie nicht)
+		@havora_pki_pem path *.crt
+		header @havora_pki_pem Content-Type application/x-x509-ca-cert
+		@havora_pki_der path *.cer
+		header @havora_pki_der Content-Type application/pkix-cert
+		@havora_pki_apple path *.mobileconfig
+		header @havora_pki_apple Content-Type application/x-apple-aspen-config
+		file_server

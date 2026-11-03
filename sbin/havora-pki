@@ -26,6 +26,13 @@
         und Container neu starten, die ihn einbinden.
   havora-pki info
         Root, Zwischen-CA, Laufzeiten und Name Constraints anzeigen.
+  havora-pki page
+        Seite „Zertifikat einrichten“ (Anleitungen je Gerät, Root als PEM,
+        DER und Apple-Profil) nach /var/lib/havora-proxy/www/pki/zertifikat
+        schreiben; havora-proxy liefert sie unter start.<domain>/zertifikat/
+        (pki.download: public) bzw. ca.<domain>/zertifikat/ aus. Bei
+        pki.download: off entfernt. Läuft nach init und mit
+        havora-pki-trust.service (Start, geänderte /etc/havora/pki.json).
 
 Details: man havora-pki.
 """
@@ -51,6 +58,11 @@ TRUST_DIR = Path(os.environ.get("HAVORA_PKI_TRUST_DIR", "/etc/havora/pki"))
 HOST_STORE = Path(os.environ.get("HAVORA_PKI_HOST_STORE", "/usr/local/share/ca-certificates"))
 QUADLETS = Path(os.environ.get("HAVORA_PKI_QUADLETS", "/etc/containers/systemd/users"))
 BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+# Seite „Zertifikat einrichten“: Vorlagen aus dem Paket, Ausgabe im
+# Verzeichnis für statische Dateien von havora-proxy (>= 0.14.0)
+PAGE_SRC = Path(os.environ.get("HAVORA_PKI_PAGE_SRC", "/usr/share/havora/modules/pki/page"))
+WWW = Path(os.environ.get("HAVORA_PKI_WWW", "/var/lib/havora-proxy/www/pki"))
+PAGE_PATH = "zertifikat"
 UNIT = "havora-pki-step-ca.service"
 USER = "hv-pki"
 # Container-Nutzer step (UID 1000 im Image) = hv-pki (UserNS=keep-id)
@@ -318,6 +330,7 @@ def cmd_init(args, home=HOME):
                            "nichts geändert")
         print(f"havora-pki: CA schon eingerichtet ({home / ROOT_CRT}), nichts geändert")
         trust(home)
+        refresh_page(home, conf)
         return 0
     if wanted:
         raise PkiError(f"die Antwortdatei erwartet die Root {wanted} (pki.root_fingerprint), auf dem Server ist "
@@ -354,6 +367,7 @@ def cmd_init(args, home=HOME):
         f"Wiederherstellungsschlüssel {kid}")
     trust(home)
     start(restart=True)
+    refresh_page(home, conf)
     print(f"havora-pki: CA eingerichtet. Root-CA SHA-256 {info['fingerprint']}, gültig bis "
           f"{info['not_after']:%Y-%m-%d}. Root-Schlüssel nur verschlüsselt mit dem Wiederherstellungsschlüssel "
           f"{kid}. Verteilen: havora-pki export\n"
@@ -554,6 +568,119 @@ def cmd_info(args, home=HOME):
     return 0
 
 
+# --- Seite „Zertifikat einrichten“ ------------------------------------------
+
+def fingerprint_rows(fingerprint):
+    """64 Hex-Zeichen → 4 Zeilen zu je 8 Bytes, groß, mit Doppelpunkten (zum Vergleichen)."""
+    pairs = [fingerprint[i:i + 2].upper() for i in range(0, 64, 2)]
+    return [":".join(pairs[i:i + 8]) for i in range(0, 32, 8)]
+
+
+def common_name(subject, fallback):
+    match = re.search(r"CN\s*=\s*(.+?)\s*(?:,\s*[A-Za-z]+\s*=|$)", subject)
+    return match.group(1) if match else fallback
+
+
+def page_mode(conf):
+    """public (start.<domain>), internal (nur ca.<domain>) oder off; pki.json rendert havora apply."""
+    mode = conf.get("download") or ("public" if conf.get("start_host") else "internal")
+    return mode if mode in ("public", "internal", "off") else "internal"
+
+
+def page_url(conf):
+    host = conf["start_host"] if page_mode(conf) == "public" else conf["ca_host"]
+    return f"https://{host}/{PAGE_PATH}/"
+
+
+def page_files(home, conf, src=None):
+    """Dateien der Seite: index.html, Root als PEM, DER und Apple-Profil, CSS, Skript."""
+    import jinja2
+    src = Path(src or PAGE_SRC)
+    crt = home / ROOT_CRT
+    pem = crt.read_bytes()
+    der = run(["openssl", "x509", "-in", str(crt), "-outform", "DER"], what="Root als DER")
+    info = cert_info(crt)
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(src)), autoescape=True,
+                             keep_trailing_newline=True, undefined=jinja2.StrictUndefined)
+    html = env.get_template("index.html.j2").render(
+        organization=conf["organization"],
+        ca_name=common_name(info["subject"], conf["organization"] + " Root-CA"),
+        fingerprint=fingerprint_rows(info["fingerprint"]),
+        not_after=f"{info['not_after']:%d.%m.%Y}",
+        domains=conf["domains"],
+        mode=page_mode(conf))
+    return {
+        "index.html": html.encode(),
+        "havora-root-ca.crt": pem,
+        "havora-root-ca.cer": der,
+        "havora-root-ca.mobileconfig": mobileconfig(der, conf, info["fingerprint"]).encode(),
+        "zertifikat.css": (src / "zertifikat.css").read_bytes(),
+        "zertifikat.js": (src / "zertifikat.js").read_bytes(),
+    }, info
+
+
+def page(home=HOME, conf=None, www=None, info_file=None):
+    """Seite schreiben bzw. entfernen; True, wenn sich etwas geändert hat. Nur geänderte Dateien
+    werden ersetzt (Caddy liefert sie direkt aus, kein Neuladen nötig). Daneben
+    /etc/havora/pki/download.json (Adresse, Fingerabdruck) für andere Module, z. B. das
+    Einrichtungsblatt von havora-identity."""
+    conf = conf if conf is not None else read_conf()
+    www = Path(www or WWW)
+    target = www / PAGE_PATH
+    info_file = Path(info_file or TRUST_DIR / "download.json")
+    if page_mode(conf) == "off" or not (home / ROOT_CRT).exists():
+        changed = target.exists() or info_file.exists()
+        shutil.rmtree(target, ignore_errors=True)
+        if info_file.exists():
+            info_file.unlink()
+        return changed
+    files, info = page_files(home, conf)
+    changed = False
+    target.mkdir(parents=True, exist_ok=True)
+    for directory in (www, target):
+        os.chmod(directory, 0o755)
+    for name, data in files.items():
+        path = target / name
+        if not path.exists() or path.read_bytes() != data:
+            write(path, data, 0o644)
+            changed = True
+    for path in target.iterdir():
+        if path.name not in files:
+            path.unlink()
+            changed = True
+    meta = (json.dumps({"url": page_url(conf), "mode": page_mode(conf), "fingerprint": info["fingerprint"],
+                        "not_after": f"{info['not_after']:%Y-%m-%d}"}, indent=2) + "\n").encode()
+    if not info_file.exists() or info_file.read_bytes() != meta:
+        write(info_file, meta, 0o644)
+        changed = True
+    return changed
+
+
+def refresh_page(home, conf):
+    """Seite nach init; ein Fehler dabei macht die eingerichtete CA nicht rückgängig."""
+    try:
+        page(home, conf)
+    except (OSError, PkiError) as e:
+        print(f"havora-pki: WARNUNG: Seite „Zertifikat einrichten“ nicht geschrieben ({e}); "
+              "erneut: havora-pki page", file=sys.stderr)
+
+
+def cmd_page(args, home=HOME):
+    conf = read_conf()
+    if not (home / ROOT_CRT).exists():
+        print("havora-pki: CA noch nicht eingerichtet (havora-pki init), keine Seite")
+        page(home, conf)
+        return 0
+    changed = page(home, conf)
+    if page_mode(conf) == "off":
+        print("havora-pki: Seite „Zertifikat einrichten“ abgeschaltet (pki.download: off)" +
+              (", entfernt" if changed else ""))
+    else:
+        print(f"havora-pki: Seite „Zertifikat einrichten“ {'aktualisiert' if changed else 'unverändert'}: "
+              f"{page_url(conf)}")
+    return 0
+
+
 # --- Vertrauen auf dem Server, step-ca --------------------------------------
 
 def trust(home=HOME):
@@ -639,13 +766,14 @@ def main(argv):
     p.add_argument("-o", "--output")
     sub.add_parser("trust")
     sub.add_parser("info")
+    sub.add_parser("page")
     args = parser.parse_args(argv)
     if os.geteuid() != 0 and args.command not in ("export", "info"):
         print(f"havora-pki {args.command} braucht root-Rechte", file=sys.stderr)
         return 1
     commands = {"init": cmd_init, "renew-intermediate": cmd_renew_intermediate, "rewrap": cmd_rewrap,
                 "export": cmd_export, "info": cmd_info,
-                "trust": cmd_trust}
+                "trust": cmd_trust, "page": cmd_page}
     try:
         return commands[args.command](args)
     except PkiError as e:

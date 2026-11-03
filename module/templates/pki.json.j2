@@ -4,6 +4,11 @@
 {%- set ns = namespace(domains=[primary]) -%}
 {%- set realm = (config.identity | default({})).realm | default("ad." ~ primary) -%}
 {%- if not realm.lower().endswith("." ~ primary) -%}{%- set ns.domains = ns.domains + [realm.lower()] -%}{%- endif -%}
+{#- Seite „Zertifikat einrichten“: öffentlich nur mit Zertifikaten von Let's
+    Encrypt (öffentliche Domain, nicht certificates: pki) -#}
+{%- set internal_only = config.domain.mode | default("public") == "local" or config.certificates | default("letsencrypt") == "pki" -%}
+{%- set download = pki.download | default("internal" if internal_only else "public") -%}
+{%- if download == "public" and internal_only %}{% set download = "internal" %}{% endif -%}
 {%- for d in pki.domains if d not in ns.domains -%}{%- set ns.domains = ns.domains + [d] -%}{%- endfor -%}
 {{ {
   "organization": pki.organization | default(config.customer.legal.company),
@@ -11,5 +16,7 @@
   "root_days": 5479,
   "intermediate_days": 1826,
   "ca_host": hostname("ca"),
+  "start_host": hostname("start"),
+  "download": download,
   "root_fingerprint": (pki.root_fingerprint | default("")) | replace(":", "") | lower,
 } | tojson(indent=2) }}
