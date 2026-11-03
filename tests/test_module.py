@@ -117,7 +117,8 @@ def test_schema_valid_and_defaults():
 def test_pki_json():
     data = json.loads(render("pki.json.j2"))
     assert data == {"organization": "Muster & Söhne GmbH", "domains": ["firma.internal"], "root_days": 5479,
-                    "intermediate_days": 1826, "ca_host": "ca.firma.internal", "root_fingerprint": ""}
+                    "intermediate_days": 1826, "ca_host": "ca.firma.internal", "start_host": "start.firma.internal",
+                    "download": "internal", "root_fingerprint": ""}
     fp = "AB:" * 31 + "CD"
     assert json.loads(render("pki.json.j2", config(root_fingerprint=fp)))["root_fingerprint"] == "ab" * 31 + "cd"
     assert "ROOT_FINGERPRINT=" + "ab" * 31 + "cd" in render("status.env.j2", config(root_fingerprint=fp))
@@ -165,6 +166,80 @@ def test_proxy_route_internal():
     assert "ca.firma.internal {" in text
     assert "import havora-internal" in text
     assert "reverse_proxy https://127.0.0.1:9000" in text
+
+
+def public(**pki):
+    cfg = config(**pki)
+    cfg["domain"] = {"primary": "firma.de", "mode": "public", "hostnames": {}}
+    cfg["identity"]["realm"] = "ad.firma.de"
+    return cfg
+
+
+@pytest.mark.parametrize("cfg, mode", [
+    (config(), "internal"),                              # lokale Domain
+    (config(download="public"), "internal"),             # public geht lokal nicht
+    (config(download="off"), "off"),
+    (public(), "public"),                                # öffentliche Domain: Standard public
+    (public(download="internal"), "internal"),
+    (public(download="off"), "off"),
+])
+def test_download_mode(cfg, mode):
+    """pki.download (Entscheidung Thorsten 2026-11-03): pki.json für havora-pki page, Routen für Caddy."""
+    assert json.loads(render("pki.json.j2", cfg))["download"] == mode
+    ca = render("proxy.caddy.j2", cfg)
+    start = render("proxy-start.caddy.j2", cfg)
+    # intern unter ca.<domain>/zertifikat/, außer bei off
+    assert ("handle @havora_pki_page" in ca) == (mode != "off")
+    assert ("redir / /zertifikat/ 302" in ca) == (mode != "off")
+    # öffentlich unter start.<domain>/zertifikat/ nur bei public
+    assert ("handle @havora_pki_page" in start) == (mode == "public")
+
+
+def test_page_route():
+    start = render("proxy-start.caddy.j2", public())
+    assert "@havora_pki_page path /zertifikat /zertifikat/*" in start
+    assert "import havora-ratelimit zertifikat 60 1m" in start
+    assert "root * /srv/www/pki" in start and "file_server" in start
+    # Kein Site-Block: Pfad in der Site start.<domain> von havora-proxy
+    assert not re.search(r"^\S+\s*\{", start, re.M)
+    assert "application/x-apple-aspen-config" in start and "application/pkix-cert" in start
+    csp = re.search(r'Content-Security-Policy "([^"]+)"', start).group(1)
+    assert "default-src 'none'" in csp and "script-src 'self'" in csp and "frame-ancestors 'none'" in csp
+    assert "http" not in csp
+    ca = render("proxy.caddy.j2", public())
+    # step-ca bleibt Rückfall für alle anderen Pfade (ACME, /roots.pem)
+    assert ca.index("handle @havora_pki_page") < ca.index("handle {")
+    assert "import havora-internal" in ca and "ratelimit" not in ca
+    # Klammern ausgeglichen
+    for text in (start, ca):
+        assert text.count("{") == text.count("}")
+
+
+def test_page_contract():
+    files = {f["template"]: f for f in META["files"]}
+    assert files["proxy-start.caddy.j2"]["dest"] == "/etc/havora/proxy.d/start/pki.caddy"
+    assert files["proxy-start.caddy.j2"]["reload"] == ["havora-proxy-reload.service"]
+    # geänderte Einstellungen schreiben die Seite neu (havora-pki page in der Unit)
+    assert files["pki.json.j2"]["reload"] == ["havora-pki-trust.service"] and files["pki.json.j2"]["restart"]
+    unit = (ROOT / "debian" / "havora-pki.havora-pki-trust.service").read_text()
+    assert "ExecStart=/usr/sbin/havora-pki page" in unit
+    # start.<domain> mit DNS-Record legt havora-proxy an (Site, hostnames)
+    assert "hostnames" not in META
+    for name in ("index.html.j2", "zertifikat.css", "zertifikat.js"):
+        assert (MODULE / "page" / name).is_file()
+    js = (MODULE / "page" / "zertifikat.js").read_text()
+    assert "http" not in js and "fetch" not in js and "XMLHttpRequest" not in js
+
+
+def test_download_notice():
+    notice = next(n for n in META["notices"] if n["path"] == "pki/download")
+    e = env(MODULE / "templates", config())
+
+    def when(cfg):
+        return e.from_string("{{ " + notice["when"] + " }}").render(config=cfg) == "True"
+    assert when(config(download="public"))
+    assert not when(config())
+    assert not when(public(download="public"))
 
 
 def test_quadlet_rules():

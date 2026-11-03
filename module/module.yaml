@@ -45,6 +45,11 @@ notices:
       eigene CA noch nicht eingerichtet: havora apply richtet sie ein
       (havora-pki init, Root- und Zwischen-CA; danach holt havora-proxy
       seine Zertifikate)
+  - when: "config.pki.download is defined and config.pki.download == 'public' and (config.domain.mode | default('public') == 'local' or config.certificates | default('letsencrypt') == 'pki')"
+    path: pki/download
+    message: >-
+      public geht nur mit Zertifikaten von Let's Encrypt: Seite „Zertifikat
+      einrichten“ nur intern unter ca.<domain>/zertifikat/ (wie internal)
 # havora-pki init automatisch beim ersten apply (Entscheidung Thorsten
 # 2026-11-03), solange die Zwischen-CA fehlt
 hooks:
@@ -55,6 +60,10 @@ files:
   # Angaben für havora-pki init (Name, Domains, Laufzeiten), ohne Secrets
   - template: pki.json.j2
     dest: /etc/havora/pki.json
+    # Seite „Zertifikat einrichten“ neu schreiben (havora-pki page in
+    # havora-pki-trust.service), z. B. nach pki.download oder neuem Namen
+    reload: [havora-pki-trust.service]
+    restart: true
   - template: password.j2
     dest: "{{ home }}/ca/secrets/password"
     mode: "0600"
@@ -76,8 +85,15 @@ files:
     dest: /etc/havora/proxy.d/pki.caddy
     check: [/usr/sbin/havora-proxy, check]
     reload: [havora-proxy-reload.service]
+  # start.<domain>/zertifikat/: Seite „Zertifikat einrichten“ öffentlich
+  # (pki.download: public), Pfad in der Site von havora-proxy
+  - template: proxy-start.caddy.j2
+    dest: /etc/havora/proxy.d/start/pki.caddy
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
 quadlets:
   - file: havora-pki-step-ca.container
 enable:
-  # Root (nach havora-pki init) beim Start in den Zertifikatsspeicher
+  # Root (nach havora-pki init) beim Start in den Zertifikatsspeicher, dazu
+  # die Seite „Zertifikat einrichten“ (havora-pki page)
   - havora-pki-trust.service

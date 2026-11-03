@@ -34,6 +34,10 @@
           "default": "365d",
           "description": "Laufzeit der Zertifikate für Geräte (ACME-Provisioner devices, z. B. Drucker, NAS; Standard 365d). Apple nimmt TLS-Serverzertifikate mit mehr als 825 Tagen nicht an; validate begrenzt auf 825d"
         },
+        "download": {
+          "enum": ["public", "internal", "off"],
+          "description": "Seite „Zertifikat einrichten“ mit Anleitungen je Gerät und der Root als PEM, DER und Apple-Profil (Entscheidung Thorsten 2026-11-03). public (Standard bei öffentlicher Domain): öffentlich unter start.<domain>/zertifikat/ mit dem Zertifikat von Let's Encrypt, dazu intern unter ca.<domain>/zertifikat/. internal (Standard bei domain.mode local bzw. certificates: pki): nur intern unter ca.<domain>/zertifikat/; der Browser warnt dort, der Nutzer vergleicht den Fingerabdruck mit dem Einrichtungsblatt. off: keine Seite. public bei lokaler Domain wirkt wie internal (Hinweis von validate)"
+        },
         "root_fingerprint": {
           "type": "string",
           "pattern": "^([0-9A-Fa-f]{2}:?){31}[0-9A-Fa-f]{2}$",

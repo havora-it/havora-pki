@@ -1,4 +1,4 @@
-.TH HAVORA-PKI 8 "2026-11-01" "havora-pki 0.1.0" "Havora Workspace"
+.TH HAVORA-PKI 8 "2026-11-03" "havora-pki 0.3.0" "Havora Workspace"
 .SH NAME
 havora-pki \- eigene Zertifizierungsstelle (step-ca) auf Havora-Servern
 .SH SYNOPSIS
@@ -26,6 +26,8 @@ havora-pki \- eigene Zertifizierungsstelle (step-ca) auf Havora-Servern
 .B havora-pki trust
 .br
 .B havora-pki info
+.br
+.B havora-pki page
 .SH BESCHREIBUNG
 Das Modul
 .B pki
@@ -77,9 +79,22 @@ Läuft beim Start als havora-pki-trust.service.
 .TP
 .B info
 Root, Zwischen-CA, Laufzeiten und Name Constraints.
+.TP
+.B page
+Seite \(BqZertifikat einrichten\(lq (Anleitungen je Gerät, Root als PEM, DER
+und Apple-Profil) nach /var/lib/havora-www/pki/zertifikat schreiben
+bzw. bei
+.B pki.download: off
+entfernen; dazu /etc/havora/pki/download.json (Adresse, Fingerabdruck).
+havora-proxy liefert sie unter https://start.<domain>/zertifikat/
+(public) und https://ca.<domain>/zertifikat/ aus. Läuft nach
+.B init
+und in havora-pki-trust.service (Start, geänderte /etc/havora/pki.json).
 .SH DATEIEN
 /etc/havora/pki.json (Angaben aus der Antwortdatei),
-/srv/hv/pki/ca (step-ca), /srv/hv/pki/root (Root-Schlüssel, verschlüsselt).
+/srv/hv/pki/ca (step-ca), /srv/hv/pki/root (Root-Schlüssel, verschlüsselt),
+/var/lib/havora-www/pki/zertifikat (Seite zum Herunterladen),
+/etc/havora/pki/download.json.
 .SH SIEHE AUCH
 .BR havora (8),
 .BR havora-proxy (8)

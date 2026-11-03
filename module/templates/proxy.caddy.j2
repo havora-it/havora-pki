@@ -1,4 +1,6 @@
 # Von havora verwaltet (Modul pki) – nicht von Hand ändern.
+{%- set internal_only = config.domain.mode | default("public") == "local" or config.certificates | default("letsencrypt") == "pki" %}
+{%- set download = config.pki.download | default("internal" if internal_only else "public") %}
 # ACME für Geräte im internen Netz: https://{{ hostname('ca') }}/acme/devices/directory
 # (bzw. /acme/acme/ für Server). Nur intern (WireGuard,
 # access.internal_networks, der Server selbst), sonst 403. step-ca lauscht
@@ -6,7 +8,18 @@
 # dem Zertifikatsspeicher des Servers (Root nach havora-pki init).
 {{ hostname('ca') }} {
 	import havora-internal
-	reverse_proxy https://127.0.0.1:9000 {
-		header_up Host {host}
+{%- if download != "off" %}
+	# Seite „Zertifikat einrichten“ (havora-pki page) unter /zertifikat/,
+	# auch bei pki.download: public (Rückfall, wenn start.<domain> auf
+	# Stufe 3 kein Zertifikat von Let's Encrypt hat)
+	redir / /zertifikat/ 302
+	@havora_pki_page path /zertifikat /zertifikat/*
+	handle @havora_pki_page {
+{% include "page.caddy.j2" %}	}
+{%- endif %}
+	handle {
+		reverse_proxy https://127.0.0.1:9000 {
+			header_up Host {host}
+		}
 	}
 }
