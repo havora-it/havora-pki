@@ -57,14 +57,7 @@ havora-pki rewrap                 # nach rotate-key ohne Hook: alten Ausdruck ei
 
 `init` ist nicht interaktiv und ändert nichts, wenn die CA schon steht. `havora apply` ruft es über `hooks.apply` (`module/bin/init`), solange die Zwischen-CA fehlt; scheitert es (z. B. Tang nicht erreichbar), bricht `apply` am Ende ab und versucht es beim nächsten Mal erneut. Steht `pki.root_fingerprint` in der Antwortdatei, legt `init` keine neue Root an (Backup zurückspielen) und weist eine abweichende ab. Nach `havora recovery rotate-key` verschlüsselt der Hook `/usr/lib/havora/recovery-rotate.d/pki` den Root-Schlüssel neu.
 
-**Root in eine GPO (Windows im AD):**
-
-```sh
-havora-pki export --format gpo -o /root/havora-root.json
-samba-tool gpo create "Havora Root-CA" -U Administrator
-samba-tool gpo load <GPO-GUID> -U Administrator </root/havora-root.json   # samba-tool läuft im Container: Inhalt über stdin
-samba-tool gpo setlink <Domänen-DN> <GPO-GUID> -U Administrator
-```
+**Root per GPO (Windows im AD, ab 0.4.0):** `havora-pki trust` (nach `init`, beim Start über `havora-pki-trust.service`) schreibt die Definition der GPO „Havora Root-CA“ nach `/etc/havora/gpo.d/pki-root.json`. havora-identity (≥ 0.28.0, „verwaltete GPOs“) legt die GPO an, verknüpft sie mit der Domäne und ersetzt ihren Inhalt bei einer neuen Root vollständig (die alte Root fällt heraus). Nichts mehr von Hand. Eine früher von Hand angelegte GPO „Havora Root-CA“ (ohne Kennzeichnung) lässt havora-identity unberührt und meldet WARN: sie löschen (`samba-tool gpo del <GUID> -U Administrator`). `havora-pki export --format gpo` liefert weiter die Eingabe für `samba-tool gpo load`.
 
 ## Seite „Zertifikat einrichten“
 

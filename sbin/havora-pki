@@ -56,6 +56,10 @@ CONF = Path(os.environ.get("HAVORA_PKI_CONF", "/etc/havora/pki.json"))
 HOME = Path(os.environ.get("HAVORA_PKI_HOME", "/srv/hv/pki"))
 TRUST_DIR = Path(os.environ.get("HAVORA_PKI_TRUST_DIR", "/etc/havora/pki"))
 HOST_STORE = Path(os.environ.get("HAVORA_PKI_HOST_STORE", "/usr/local/share/ca-certificates"))
+# Verwaltete GPOs von havora-identity (>= 0.28.0): Definition der GPO
+# „Havora Root-CA“, havora-identity legt sie an und hält sie aktuell
+GPO_DIR = Path(os.environ.get("HAVORA_GPO_DIR", "/etc/havora/gpo.d"))
+GPO_FILE = "pki-root.json"
 QUADLETS = Path(os.environ.get("HAVORA_PKI_QUADLETS", "/etc/containers/systemd/users"))
 BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 # Seite „Zertifikat einrichten“: Vorlagen aus dem Paket, Ausgabe im
@@ -528,6 +532,28 @@ def gpo_json(der):
     }]
 
 
+def gpo_definition(der):
+    """Definition der verwalteten GPO „Havora Root-CA“ (havora-identity, /etc/havora/gpo.d)."""
+    return {
+        "name": "Havora Root-CA",
+        "module": "pki",
+        "description": "Root der eigenen CA (havora-pki) in den vertrauenswürdigen Stammzertifizierungsstellen",
+        "policies": gpo_json(der),
+    }
+
+
+def write_gpo(der, directory=None):
+    """Definition nach gpo.d schreiben, wenn sie sich geändert hat; True bei Änderung."""
+    directory = Path(directory or GPO_DIR)
+    data = (json.dumps(gpo_definition(der), indent=1) + "\n").encode()
+    target = directory / GPO_FILE
+    if target.exists() and target.read_bytes() == data:
+        return False
+    directory.mkdir(parents=True, exist_ok=True)
+    write(target, data, 0o644)
+    return True
+
+
 def cmd_export(args, home=HOME):
     crt = home / ROOT_CRT
     if not crt.exists():
@@ -541,11 +567,8 @@ def cmd_export(args, home=HOME):
         data = mobileconfig(der, read_conf(), cert_info(crt)["fingerprint"]).encode()
     else:
         data = (json.dumps(gpo_json(der), indent=1) + "\n").encode()
-        print("Eintragen in eine GPO (auf dem Server, samba-tool von havora-identity läuft im Container,\n"
-              "Inhalt deshalb über stdin):\n"
-              "  samba-tool gpo create 'Havora Root-CA' -U Administrator\n"
-              "  samba-tool gpo load <GPO-GUID> -U Administrator < <diese Datei>\n"
-              "  samba-tool gpo setlink <Domänen-DN> <GPO-GUID> -U Administrator", file=sys.stderr)
+        print("Die GPO „Havora Root-CA“ verwaltet havora-identity (>= 0.28.0) selbst "
+              f"({GPO_DIR / GPO_FILE}); diese Datei ist die Eingabe für samba-tool gpo load", file=sys.stderr)
     if args.output and args.output != "-":
         Path(args.output).write_bytes(data)
     else:
@@ -699,6 +722,10 @@ def trust(home=HOME):
     if changed:
         run(["update-ca-certificates"], what="update-ca-certificates")
         restart_bundle_users()
+    # GPO „Havora Root-CA“ für Windows im AD; eine neue Root ersetzt die alte
+    der = run(["openssl", "x509", "-in", str(home / ROOT_CRT), "-outform", "DER"])
+    if write_gpo(der):
+        changed = True
     return changed
 
 

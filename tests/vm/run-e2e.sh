@@ -129,7 +129,7 @@ check "pki.root_fingerprint: fehlt WARN, richtig OK, abweichend FEHLER/CRIT" pc 
 check "Status: PKI grün (Checkmk)" pc status
 check "Status: Ablauf der Zwischen-CA (WARN 90, CRIT 30 Tage vorher)" pc ablauf
 check "Export pem, der, mobileconfig, gpo" pc export
-check "Root per samba-tool gpo load in eine GPO (Info)" pc gpo
+check "GPO Havora Root-CA von havora-identity verwaltet (gpo.d)" pc gpo
 sut "havora-pki info" | sed 's/^/       /'
 
 echo "== Wiederherstellungsschlüssel"

@@ -75,6 +75,9 @@ Root-Zertifikat zum Verteilen: PEM, DER, Konfigurationsprofil für Apple
 .B trust
 Root nach /etc/havora/pki/root.pem und /usr/local/share/ca-certificates,
 update-ca-certificates, Container neu starten, die das Bundle einbinden.
+Schreibt die Definition der GPO „Havora Root-CA“ nach
+/etc/havora/gpo.d/pki-root.json; havora-identity legt sie im AD an und
+hält sie aktuell (verwaltete GPOs).
 Läuft beim Start als havora-pki-trust.service.
 .TP
 .B info

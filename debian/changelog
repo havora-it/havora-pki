@@ -1,3 +1,13 @@
+havora-pki (0.4.0) unstable; urgency=medium
+
+  * Root per GPO ohne Handarbeit (Entscheidung Thorsten 2026-11-04):
+    havora-pki trust schreibt die Definition der verwalteten GPO
+    „Havora Root-CA“ nach /etc/havora/gpo.d/pki-root.json; havora-identity
+    (>= 0.28.0) legt die GPO an, verknüpft sie und ersetzt den Inhalt bei
+    einer neuen Root. Die Anleitung mit samba-tool von Hand entfällt.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 04 Nov 2026 13:00:00 +0100
+
 havora-pki (0.3.0) unstable; urgency=medium
 
   * Seite „Zertifikat einrichten“ (Entscheidung Thorsten 2026-11-03):
