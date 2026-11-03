@@ -26,7 +26,18 @@ wait_for() {
 }
 as_pki() { (cd / && runuser -u hv-pki -- env XDG_RUNTIME_DIR="/run/user/$(id -u hv-pki)" "$@"); }
 # Zertifikat, das Caddy für <name> ausliefert (SNI über 127.0.0.1:443)
-served() { openssl s_client -connect 127.0.0.1:443 -servername "$1" </dev/null 2>/dev/null | openssl x509 "${@:2}"; }
+# Zertifikat, das Caddy für einen Namen ausliefert; wiederholt, weil Caddy
+# kurz nach apply bzw. einer neuen Ausstellung neu lädt und dann für einen
+# Moment keins ausliefert
+served() {
+	local pem
+	for _ in $(seq 30); do
+		pem=$(openssl s_client -connect 127.0.0.1:443 -servername "$1" </dev/null 2>/dev/null | openssl x509 2>/dev/null) &&
+			[ -n "$pem" ] && { echo "$pem" | openssl x509 "${@:2}"; return; }
+		sleep 2
+	done
+	return 1
+}
 
 case $1 in
 quelle)
