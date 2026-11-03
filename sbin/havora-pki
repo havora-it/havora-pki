@@ -28,7 +28,7 @@
         Root, Zwischen-CA, Laufzeiten und Name Constraints anzeigen.
   havora-pki page
         Seite „Zertifikat einrichten“ (Anleitungen je Gerät, Root als PEM,
-        DER und Apple-Profil) nach /var/lib/havora-proxy/www/pki/zertifikat
+        DER und Apple-Profil) nach /var/lib/havora-www/pki/zertifikat
         schreiben; havora-proxy liefert sie unter start.<domain>/zertifikat/
         (pki.download: public) bzw. ca.<domain>/zertifikat/ aus. Bei
         pki.download: off entfernt. Läuft nach init und mit
@@ -61,7 +61,7 @@ BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 # Seite „Zertifikat einrichten“: Vorlagen aus dem Paket, Ausgabe im
 # Verzeichnis für statische Dateien von havora-proxy (>= 0.14.0)
 PAGE_SRC = Path(os.environ.get("HAVORA_PKI_PAGE_SRC", "/usr/share/havora/modules/pki/page"))
-WWW = Path(os.environ.get("HAVORA_PKI_WWW", "/var/lib/havora-proxy/www/pki"))
+WWW = Path(os.environ.get("HAVORA_PKI_WWW", "/var/lib/havora-www/pki"))
 PAGE_PATH = "zertifikat"
 UNIT = "havora-pki-step-ca.service"
 USER = "hv-pki"

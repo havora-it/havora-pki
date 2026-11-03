@@ -4,7 +4,7 @@ havora-pki (0.3.0) unstable; urgency=medium
     havora-pki page schreibt eine statische Seite mit Fingerabdruck,
     Downloads (DER, PEM, Apple-Profil) und Anleitungen für Windows ohne
     Domäne, macOS, iOS/iPadOS, Android, Linux und Firefox nach
-    /var/lib/havora-proxy/www/pki/zertifikat, dazu
+    /var/lib/havora-www/pki/zertifikat, dazu
     /etc/havora/pki/download.json für andere Module. Ein kleines eigenes
     Skript hebt die Anleitung für das erkannte Gerät hervor; nichts von
     außen, CSP default-src 'none'.
