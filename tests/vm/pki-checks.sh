@@ -112,7 +112,7 @@ print("OK vor init: PKI Zwischen-CA WARN:", x.get("text") or x.get("summary"))'
 	;;
 init)
 	set -e
-	havora-pki init
+	# eingerichtet vom ersten havora apply (hooks.apply)
 	test -f "$home/root/root_ca_key.enc" && test ! -e "$home/root/root.key"
 	grep -q "ENCRYPTED PRIVATE KEY" "$home/root/root_ca_key.enc"
 	grep -q "ENCRYPTED PRIVATE KEY" "$home/ca/secrets/intermediate_ca_key"

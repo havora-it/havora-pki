@@ -4,7 +4,8 @@
 # E2E havora-pki auf dem Proxmox der Sandbox (als root dort): frische VM mit
 # bashclub OS aus der ISO, lokale Domain firma.internal, Minimalausstattung
 # plus vault; havora-core/-host, -proxy und -pki aus <eingabe>, alle anderen
-# Pakete aus havora-testing über den apt-Cache. havora-pki init, Caddy holt
+# Pakete aus havora-testing über den apt-Cache. havora apply richtet die CA
+# ein (hooks.apply: havora-pki init), Caddy holt
 # Zertifikate von step-ca, HTTPS von außen mit und ohne Root, SSO am
 # Passwortsafe, Name Constraints, Status, Export, GPO, Schlüsselwechsel,
 # Neustart. Danach VM löschen (--keep: behalten).
@@ -86,10 +87,9 @@ fi
 
 echo "== Einrichtung mit lokaler Domain"
 check "havora validate (lokale Domain, Hinweis auf havora-pki init)" sh -c "ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -q 'havora-pki init'"
-check "havora apply" sut "havora apply"
+check "havora apply richtet die CA ein (hooks.apply: havora-pki init)" sh -c "ssh $ssh_opts root@$ip 'cd /; havora apply' 2>&1 | tee /dev/stderr | grep -q 'Hook pki: bin/init'"
 check "Namensauflösung der lokalen Domain (unbound)" pc dns
-check "vor init: PKI Zwischen-CA WARN, step-ca nicht gestartet" pc init-fehlt
-check "havora-pki init (Root mit dem Wiederherstellungsschlüssel über Clevis)" pc init
+check "CA eingerichtet (Root mit dem Wiederherstellungsschlüssel über Clevis), zweites init ändert nichts" pc init
 check "step-ca läuft" pc step-ca
 check "havora apply nach init" sut "havora apply"
 check "Idempotenz: apply -n leer" idempotent

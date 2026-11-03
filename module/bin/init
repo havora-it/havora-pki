@@ -1,0 +1,8 @@
+#!/bin/sh
+# Hook von havora apply (module.yaml: hooks.apply, havora-core >= 0.44.0):
+# richtet die CA beim ersten apply ein, solange die Zwischen-CA fehlt.
+# Wiederherstellungsschlüssel über Clevis bzw. die Schlüsseldatei des
+# Datasets wie bei havora recovery print. Idempotent (havora-pki init
+# ändert eine eingerichtete CA nicht).
+set -eu
+exec /usr/sbin/havora-pki init

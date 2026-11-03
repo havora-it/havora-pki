@@ -86,6 +86,17 @@ def test_contract():
             assert f.get("owner") == "hv-pki", f
 
 
+def test_internal_name_and_init_hook():
+    """Entscheidungen 2026-11-03: ca nur intern, init beim ersten apply (hooks.apply)."""
+    import os
+    assert META["internal_hostnames"] == ["ca"] and "ca" not in META.get("hostnames", [])
+    hook = META["hooks"]["apply"]
+    assert hook["run"] == "bin/init" and os.access(MODULE / hook["run"], os.X_OK)
+    assert "/usr/sbin/havora-pki init" in (MODULE / hook["run"]).read_text()
+    # gleiche Bedingung wie der Hinweis: nur solange die Zwischen-CA fehlt
+    assert hook["when"] == META["notices"][0]["when"] == "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
+
+
 def test_schema_valid_and_defaults():
     schema = {"$schema": SCHEMA["$schema"], "$defs": DEFS, **SCHEMA["properties"]["pki"]}
     jsonschema.Draft202012Validator.check_schema(schema)

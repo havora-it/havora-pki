@@ -1,3 +1,15 @@
+havora-pki (0.2.0) unstable; urgency=medium
+
+  * havora apply richtet die CA beim ersten Lauf ein (Entscheidung
+    Thorsten 2026-11-03): hooks.apply ruft havora-pki init über
+    module/bin/init, solange die Zwischen-CA fehlt (havora-core >= 0.44.0).
+  * ca.<domain> ist eine interne Adresse (internal_hostnames, havora-core
+    >= 0.43.0): kein öffentlicher DNS-Record, unbound beantwortet den
+    Namen intern.
+  * E2E: init über das erste apply statt von Hand.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 04 Nov 2026 00:15:00 +0100
+
 havora-pki (0.1.0) unstable; urgency=medium
 
   * Erste Fassung (ADR 0027): eigene CA auf Basis von step-ca 0.30 (Image

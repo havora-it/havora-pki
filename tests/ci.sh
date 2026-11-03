@@ -45,6 +45,7 @@ for f in module.yaml schema.json quadlet/havora-pki-step-ca.container templates/
 	test -f "/usr/share/havora/modules/pki/$f"
 done
 test -x /usr/share/havora/modules/pki/bin/status
+test -x /usr/share/havora/modules/pki/bin/init
 test -x /usr/lib/havora/recovery-rotate.d/pki
 test -d /etc/havora/pki
 test -f /usr/lib/systemd/system/havora-pki-trust.service

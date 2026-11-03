@@ -1,6 +1,6 @@
 # havora-pki
 
-Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) auf Basis von [step-ca](https://github.com/smallstep/certificates) (Apache-2.0): ACME-Server für havora-proxy und für Geräte im internen Netz. **Basismodul** (`tier: base`, Entscheidung 2026-11-02): immer installiert, `havora-pki init` gehört zur Einrichtung. **Pflicht bei lokaler Domain** (`domain.mode: local`, z. B. `firma.internal`), bei öffentlicher Domain Alternative zu Let's Encrypt (`certificates: pki`) bzw. Aussteller der Stufe 3 der Rückfallkette.
+Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) auf Basis von [step-ca](https://github.com/smallstep/certificates) (Apache-2.0): ACME-Server für havora-proxy und für Geräte im internen Netz. **Basismodul** (`tier: base`, Entscheidung 2026-11-02): immer installiert; das erste `havora apply` richtet die CA ein (`hooks.apply` ruft `havora-pki init`, havora-core ab 0.44.0, Entscheidung 2026-11-03). `ca.<domain>` ist eine interne Adresse (`internal_hostnames`): kein öffentlicher DNS-Record, intern löst unbound sie auf. **Pflicht bei lokaler Domain** (`domain.mode: local`, z. B. `firma.internal`), bei öffentlicher Domain Alternative zu Let's Encrypt (`certificates: pki`) bzw. Aussteller der Stufe 3 der Rückfallkette.
 
 ## Was das Modul einrichtet
 
@@ -43,8 +43,8 @@ pki:
 ## Befehle
 
 ```sh
-havora apply                      # Dienstnutzer, Secret, ca.json
-havora-pki init                   # Root + Zwischen-CA, Root in den Speicher des Servers, step-ca starten
+havora apply                      # Dienstnutzer, Secret, ca.json; beim ersten Mal auch havora-pki init (Hook)
+havora-pki init                   # von Hand: Root + Zwischen-CA, Root in den Speicher des Servers, step-ca starten
 havora-pki init --key-file -      # Installer: Wiederherstellungsschlüssel auf stdin statt über Clevis
 havora-pki export --format gpo -o root.json    # pem | der | mobileconfig | gpo
 havora-pki info
@@ -52,7 +52,7 @@ havora-pki renew-intermediate     # fragt den Wiederherstellungsschlüssel ab (A
 havora-pki rewrap                 # nach rotate-key ohne Hook: alten Ausdruck eingeben
 ```
 
-`init` ist nicht interaktiv und ändert nichts, wenn die CA schon steht. Steht `pki.root_fingerprint` in der Antwortdatei, legt `init` keine neue Root an (Backup zurückspielen) und weist eine abweichende ab. Nach `havora recovery rotate-key` verschlüsselt der Hook `/usr/lib/havora/recovery-rotate.d/pki` den Root-Schlüssel neu.
+`init` ist nicht interaktiv und ändert nichts, wenn die CA schon steht. `havora apply` ruft es über `hooks.apply` (`module/bin/init`), solange die Zwischen-CA fehlt; scheitert es (z. B. Tang nicht erreichbar), bricht `apply` am Ende ab und versucht es beim nächsten Mal erneut. Steht `pki.root_fingerprint` in der Antwortdatei, legt `init` keine neue Root an (Backup zurückspielen) und weist eine abweichende ab. Nach `havora recovery rotate-key` verschlüsselt der Hook `/usr/lib/havora/recovery-rotate.d/pki` den Root-Schlüssel neu.
 
 **Root in eine GPO (Windows im AD):**
 
