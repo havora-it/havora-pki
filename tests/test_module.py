@@ -190,14 +190,23 @@ def test_download_mode(cfg, mode):
     start = render("proxy-start.caddy.j2", cfg)
     # intern unter ca.<domain>/zertifikat/, außer bei off
     assert ("handle @havora_pki_page" in ca) == (mode != "off")
-    assert ("redir / /zertifikat/ 302" in ca) == (mode != "off")
+    assert ("redir / /zertifikat/ 302" in ca) == (mode == "internal")
+    # public: Wurzel von ca.<domain> auf den Abschnitt der Startseite (ab 0.5.0)
+    assert ("redir / https://start.firma.de/#zertifikat 302" in ca) == (mode == "public")
     # öffentlich unter start.<domain>/zertifikat/ nur bei public
     assert ("handle @havora_pki_page" in start) == (mode == "public")
+    # Kachel im Dashboard: öffentlich der Abschnitt, intern ca.<domain>, bei off keine
+    env_ = env(MODULE / "templates", cfg)
+    tiles = [e["id"] for e in META["portal"] if env_.compile_expression(e["when"])()]
+    assert tiles == {"public": ["zertifikat"], "internal": ["zertifikat-intern"], "off": []}[mode]
 
 
 def test_page_route():
     start = render("proxy-start.caddy.j2", public())
     assert "@havora_pki_page path /zertifikat /zertifikat/*" in start
+    # Die Seite selbst ist ab 0.5.0 ein Abschnitt der Startseite (havora-proxy >= 0.17.0)
+    for path in ("/zertifikat", "/zertifikat/", "/zertifikat/index.html"):
+        assert f"redir {path} /#zertifikat 302" in start
     assert "import havora-ratelimit zertifikat 60 1m" in start
     assert "root * /srv/www/pki" in start and "file_server" in start
     # Kein Site-Block: Pfad in der Site start.<domain> von havora-proxy
@@ -225,7 +234,7 @@ def test_page_contract():
     assert "ExecStart=/usr/sbin/havora-pki page" in unit
     # start.<domain> mit DNS-Record legt havora-proxy an (Site, hostnames)
     assert "hostnames" not in META
-    for name in ("index.html.j2", "zertifikat.css", "zertifikat.js"):
+    for name in ("index.html.j2", "abschnitt.html.j2", "zertifikat.css", "zertifikat.js"):
         assert (MODULE / "page" / name).is_file()
     js = (MODULE / "page" / "zertifikat.js").read_text()
     assert "http" not in js and "fetch" not in js and "XMLHttpRequest" not in js

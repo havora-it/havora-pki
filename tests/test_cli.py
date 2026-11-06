@@ -366,8 +366,8 @@ def test_page_after_init(pki, fake_recovery):
     assert pki.main(["init"]) == 0
     target = pki.tmp / "www" / "pki" / "zertifikat"
     names = sorted(p.name for p in target.iterdir())
-    assert names == ["havora-root-ca.cer", "havora-root-ca.crt", "havora-root-ca.mobileconfig", "index.html",
-                     "zertifikat.css", "zertifikat.js"]
+    assert names == ["abschnitt.html", "havora-root-ca.cer", "havora-root-ca.crt", "havora-root-ca.mobileconfig",
+                     "index.html", "zertifikat.css", "zertifikat.js"]
     for path in target.iterdir():
         assert oct(path.stat().st_mode & 0o777) == "0o644"
     assert oct(target.stat().st_mode & 0o777) == "0o755"
@@ -404,9 +404,19 @@ def test_page_html(pki, fake_recovery):
         assert f'<details class="os" id="{os_id}"' in html
     assert 'id="firefox"' in html
     for name in ("havora-root-ca.cer", "havora-root-ca.crt", "havora-root-ca.mobileconfig"):
-        assert f'href="{name}"' in html
-    # Nichts von außen: keine absoluten Adressen in src/href, nur das eigene Skript
+        assert f'href="/zertifikat/{name}"' in html
+    # Abschnitt für die Startseite (ab 0.5.0): derselbe Inhalt ohne Rahmen, Überschriften eine Ebene tiefer
     import re
+    section = (pki.tmp / "www" / "pki" / "zertifikat" / "abschnitt.html").read_text()
+    assert "<html" not in section and "<h1" not in section and "<h2" not in section
+    assert '<h3 id="fp-h">' in section and "<h4>Debian und Ubuntu</h4>" in section
+    assert '<h2 id="fp-h">' in html and "<h3>Debian und Ubuntu</h3>" in html
+    for os_id in ("windows", "macos", "ios", "android", "linux"):
+        assert f'<details class="os" id="{os_id}"' in section
+    assert 'href="/zertifikat/havora-root-ca.crt"' in section and "Muster &amp; Söhne" in section
+    assert "<%" not in section and "{{" not in section
+    assert not re.search(r'(src|href)="(https?:)?//', section) and "<script" not in section
+    # Nichts von außen: keine absoluten Adressen in src/href, nur das eigene Skript
     assert not re.search(r'(src|href)="(https?:)?//', html)
     assert re.findall(r"<script[^>]*>", html) == ['<script src="zertifikat.js" defer>']
     assert "<style" not in html and " style=" not in html
