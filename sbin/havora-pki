@@ -616,7 +616,7 @@ def page_url(conf):
 
 
 def page_files(home, conf, src=None):
-    """Dateien der Seite: index.html, Root als PEM, DER und Apple-Profil, CSS, Skript."""
+    """Dateien der Seite: index.html, Abschnitt für die Startseite, Root als PEM, DER und Apple-Profil, CSS, Skript."""
     import jinja2
     src = Path(src or PAGE_SRC)
     crt = home / ROOT_CRT
@@ -625,15 +625,21 @@ def page_files(home, conf, src=None):
     info = cert_info(crt)
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(src)), autoescape=True,
                              keep_trailing_newline=True, undefined=jinja2.StrictUndefined)
-    html = env.get_template("index.html.j2").render(
+    values = dict(
         organization=conf["organization"],
         ca_name=common_name(info["subject"], conf["organization"] + " Root-CA"),
         fingerprint=fingerprint_rows(info["fingerprint"]),
         not_after=f"{info['not_after']:%d.%m.%Y}",
         domains=conf["domains"],
-        mode=page_mode(conf))
+        mode=page_mode(conf),
+        base=f"/{PAGE_PATH}/")
+    html = env.get_template("index.html.j2").render(**values)
+    # Abschnitt auf der Startseite von havora-proxy (>= 0.17.0): derselbe
+    # Inhalt ohne Rahmen, Überschriften eine Ebene tiefer
+    section = env.get_template("abschnitt.html.j2").render(h=3, **values)
     return {
         "index.html": html.encode(),
+        "abschnitt.html": section.encode(),
         "havora-root-ca.crt": pem,
         "havora-root-ca.cer": der,
         "havora-root-ca.mobileconfig": mobileconfig(der, conf, info["fingerprint"]).encode(),

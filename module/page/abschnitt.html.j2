@@ -1,0 +1,172 @@
+{#- Inhalt der Seite „Zertifikat einrichten“ (havora-pki page, ab 0.5.0 auch
+    als Fragment abschnitt.html für den Abschnitt auf der Startseite von
+    havora-proxy >= 0.17.0, start.<domain>/#zertifikat). Werte wie
+    index.html.j2, dazu h (Ebene der Überschriften: 2 auf der eigenen
+    Seite, 3 im Abschnitt) und base (Pfad der Dateien, /zertifikat/). -#}
+<p>Ihre Geräte vertrauen den internen Adressen von {{ organization }} erst, wenn sie das Stammzertifikat
+(<span lang="en">Root-CA</span>) „{{ ca_name }}“ kennen. Richten Sie es auf jedem Gerät einmal ein; das dauert
+nur wenige Minuten. Sonst warnt der Browser, und manche Apps verbinden sich nicht.</p>
+{%- if mode == "internal" %}
+
+<section class="warn" aria-labelledby="warn-h">
+<h{{ h }} id="warn-h">Hat Ihr Browser beim Öffnen dieser Seite gewarnt?</h{{ h }}>
+<p>Das ist hier zu erwarten: Diese Seite hat selbst ein Zertifikat von {{ organization }}, das Ihr Gerät noch
+nicht kennt. Vergleichen Sie deshalb unbedingt den Fingerabdruck unten mit dem auf Ihrem Einrichtungsblatt,
+Zeichen für Zeichen. Nur wenn beide übereinstimmen, richten Sie das Zertifikat ein. Stimmen sie nicht überein,
+richten Sie nichts ein und melden Sie sich bei Ihrem Admin.</p>
+</section>
+{%- endif %}
+
+<section aria-labelledby="fp-h">
+<h{{ h }} id="fp-h">Fingerabdruck (SHA-256)</h{{ h }}>
+<code class="fingerprint" aria-label="Fingerabdruck SHA-256">
+{%- for row in fingerprint %}<span>{{ row }}</span>{% endfor -%}
+</code>
+<p class="small">„{{ ca_name }}“, gültig bis {{ not_after }}. Es gilt nur für Adressen unter
+{{ domains | join(", ") }} und für interne IP-Adressen; andere Websites kann damit niemand beglaubigen.</p>
+</section>
+
+<section aria-labelledby="dl-h">
+<h{{ h }} id="dl-h">Herunterladen</h{{ h }}>
+<ul class="downloads">
+<li><a href="{{ base }}havora-root-ca.cer" download>havora-root-ca.cer</a> – für Windows (Format DER)</li>
+<li><a href="{{ base }}havora-root-ca.mobileconfig">havora-root-ca.mobileconfig</a> – Profil für iPhone, iPad und Mac</li>
+<li><a href="{{ base }}havora-root-ca.crt" download>havora-root-ca.crt</a> – für Android, Linux und Firefox (Format PEM)</li>
+</ul>
+</section>
+
+<section id="anleitung" aria-labelledby="anleitung-h">
+<h{{ h }} id="anleitung-h">Anleitung für Ihr Gerät</h{{ h }}>
+<p id="detected" role="status" hidden></p>
+<p class="small">Wählen Sie Ihr Betriebssystem. Für die Einrichtung brauchen Sie meist Administratorrechte bzw.
+die Code-Sperre des Geräts.</p>
+
+<details class="os" id="windows" data-name="Windows">
+<summary>Windows <span class="badge" hidden>Ihr Gerät</span></summary>
+<div>
+<p>Für Rechner ohne Firmendomäne. In einer Windows-Domäne verteilt Ihr Admin das Zertifikat; dann ist nichts zu tun.</p>
+<ol>
+<li><a href="{{ base }}havora-root-ca.cer" download>havora-root-ca.cer</a> herunterladen.</li>
+<li>Fingerabdruck prüfen: PowerShell öffnen und im Ordner <q>Downloads</q> eingeben
+<pre>Get-FileHash .\havora-root-ca.cer -Algorithm SHA256</pre>
+Der angezeigte Hash muss dem Fingerabdruck oben entsprechen (ohne Doppelpunkte).</li>
+<li>Datei doppelklicken, <q>Zertifikat installieren…</q> wählen.</li>
+<li>Speicherort <q>Lokaler Computer</q> wählen (fragt nach Administratorrechten).</li>
+<li><q>Alle Zertifikate in folgendem Speicher speichern</q>, <q>Durchsuchen…</q>,
+<q>Vertrauenswürdige Stammzertifizierungsstellen</q> wählen, dann <q>Weiter</q> und <q>Fertig stellen</q>.</li>
+<li>Browser neu starten.</li>
+</ol>
+<p class="small">Schneller in einer PowerShell als Administrator:</p>
+<pre>Import-Certificate -FilePath .\havora-root-ca.cer -CertStoreLocation Cert:\LocalMachine\Root</pre>
+<p class="small">Die meisten Browser nutzen den Zertifikatsspeicher von Windows. Firefox übernimmt ihn in
+aktuellen Versionen ebenfalls; falls nicht, siehe <a href="#firefox">Firefox</a>.</p>
+</div>
+</details>
+
+<details class="os" id="macos" data-name="macOS">
+<summary>macOS <span class="badge" hidden>Ihr Gerät</span></summary>
+<div>
+<ol>
+<li><a href="{{ base }}havora-root-ca.mobileconfig">havora-root-ca.mobileconfig</a> herunterladen.</li>
+<li>Die Datei im Ordner <q>Downloads</q> doppelklicken. macOS meldet <q>Profil geladen</q>.</li>
+<li>Systemeinstellungen öffnen: <q>Allgemein</q> → <q>Geräteverwaltung</q> (ältere Versionen:
+<q>Datenschutz &amp; Sicherheit</q> → <q>Profile</q>), das Profil „{{ organization }}: Root-CA“ doppelklicken und
+<q>Installieren</q> wählen. macOS fragt nach Ihrem Passwort.</li>
+<li>Der Hinweis <q>Nicht überprüft</q> beim Profil ist normal: Das Profil ist nicht signiert. Maßgeblich ist der
+Fingerabdruck; das Profil nennt ihn in seiner Beschreibung.</li>
+<li>Browser neu starten.</li>
+</ol>
+<p class="small">Fingerabdruck der Datei im Terminal prüfen (Ergebnis ohne Doppelpunkte):</p>
+<pre>shasum -a 256 ~/Downloads/havora-root-ca.cer</pre>
+<p class="small">Dafür vorher <a href="{{ base }}havora-root-ca.cer" download>havora-root-ca.cer</a> herunterladen.</p>
+</div>
+</details>
+
+<details class="os" id="ios" data-name="iPhone/iPad">
+<summary>iPhone und iPad (iOS, iPadOS) <span class="badge" hidden>Ihr Gerät</span></summary>
+<div>
+<ol>
+<li>Diese Seite in Safari öffnen und <a href="{{ base }}havora-root-ca.mobileconfig">havora-root-ca.mobileconfig</a>
+antippen, dann <q>Zulassen</q>. Das Gerät meldet <q>Profil geladen</q>.</li>
+<li>Einstellungen öffnen, oben auf <q>Profil geladen</q> tippen (oder <q>Allgemein</q> →
+<q>VPN und Geräteverwaltung</q>), das Profil „{{ organization }}: Root-CA“ wählen und <q>Installieren</q>
+antippen; Code eingeben. Der Hinweis <q>Nicht überprüft</q> ist normal.</li>
+<li><strong>Wichtig, sonst wirkt es nicht:</strong> <q>Einstellungen</q> → <q>Allgemein</q> → <q>Info</q> →
+ganz unten <q>Zertifikatsvertrauenseinstellungen</q> → bei „{{ ca_name }}“ den Schalter einschalten
+(<q>Volles Vertrauen</q>).</li>
+</ol>
+<p class="small">Fingerabdruck: In der Profilansicht unter <q>Mehr Details</q> steht das Zertifikat mit seinem
+Fingerabdruck (SHA-256). Er muss dem Fingerabdruck oben entsprechen.</p>
+</div>
+</details>
+
+<details class="os" id="android" data-name="Android">
+<summary>Android <span class="badge" hidden>Ihr Gerät</span></summary>
+<div>
+<ol>
+<li><a href="{{ base }}havora-root-ca.crt" download>havora-root-ca.crt</a> herunterladen. Android installiert es nicht
+direkt aus dem Browser; die Datei landet unter <q>Downloads</q>.</li>
+<li>Einstellungen öffnen und nach <q>CA-Zertifikat</q> suchen. Meist zu finden unter <q>Sicherheit</q> (bzw.
+<q>Sicherheit und Datenschutz</q>) → <q>Weitere Sicherheitseinstellungen</q> bzw. <q>Verschlüsselung und
+Anmeldedaten</q> → <q>Zertifikat installieren</q> → <q>CA-Zertifikat</q>. Die Namen unterscheiden sich je nach
+Hersteller.</li>
+<li>Die Warnung mit <q>Trotzdem installieren</q> bestätigen, Code eingeben und die Datei
+<q>havora-root-ca.crt</q> aus <q>Downloads</q> wählen.</li>
+<li>Prüfen: Unter <q>Vertrauenswürdige Anmeldedaten</q> → <q>Nutzer</q> steht jetzt „{{ ca_name }}“; antippen
+zeigt den Fingerabdruck (SHA-256).</li>
+</ol>
+<p class="small">Der Browser vertraut dem Zertifikat danach. Manche Apps vertrauen nur den vorinstallierten
+Zertifikaten und verbinden sich mit internen Adressen trotzdem nicht; nutzen Sie dafür den Browser. Firefox für
+Android braucht eine eigene Einstellung, siehe <a href="#firefox">Firefox</a>.</p>
+</div>
+</details>
+
+<details class="os" id="linux" data-name="Linux">
+<summary>Linux <span class="badge" hidden>Ihr Gerät</span></summary>
+<div>
+<p><a href="{{ base }}havora-root-ca.crt" download>havora-root-ca.crt</a> herunterladen und im Terminal im Ordner
+<q>Downloads</q> zuerst den Fingerabdruck prüfen:</p>
+<pre>openssl x509 -in havora-root-ca.crt -noout -fingerprint -sha256</pre>
+<h{{ h + 1 }}>Debian und Ubuntu</h{{ h + 1 }}>
+<pre>sudo cp havora-root-ca.crt /usr/local/share/ca-certificates/havora-root-ca.crt
+sudo update-ca-certificates</pre>
+<h{{ h + 1 }}>Fedora</h{{ h + 1 }}>
+<pre>sudo cp havora-root-ca.crt /etc/pki/ca-trust/source/anchors/havora-root-ca.crt
+sudo update-ca-trust</pre>
+<p class="small">Das gilt für das System und die meisten Programme. Browser haben unter Linux oft einen eigenen
+Speicher: für Firefox siehe <a href="#firefox">Firefox</a>; andere Browser nutzen die NSS-Datenbank im
+Home-Verzeichnis (Paket <code>libnss3-tools</code> bzw. <code>nss-tools</code>):</p>
+<pre>certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "{{ ca_name }}" -i havora-root-ca.crt</pre>
+</div>
+</details>
+</section>
+
+<section aria-labelledby="firefox">
+<h{{ h }} id="firefox">Firefox</h{{ h }}>
+<p>Firefox hat einen eigenen Zertifikatsspeicher. Unter Windows und macOS übernimmt er in aktuellen Versionen das
+Zertifikat aus dem System. Sonst, und unter Linux:</p>
+<ol>
+<li><a href="{{ base }}havora-root-ca.crt" download>havora-root-ca.crt</a> herunterladen.</li>
+<li><q>Einstellungen</q> → <q>Datenschutz &amp; Sicherheit</q> → ganz unten <q>Zertifikate anzeigen…</q> →
+Karteikarte <q>Zertifizierungsstellen</q> → <q>Importieren…</q>.</li>
+<li>Die Datei wählen und <q>Dieser CA vertrauen, um Websites zu identifizieren</q> ankreuzen.</li>
+</ol>
+<p class="small">Firefox für Android: <q>Einstellungen</q> → <q>Über Firefox</q>, fünfmal auf das Logo tippen;
+danach unter <q>Einstellungen</q> → <q>Geheime Einstellungen</q> die Verwendung von Zertifikaten
+von Drittanbietern einschalten. Das Zertifikat selbst richten Sie wie oben unter Android ein.</p>
+</section>
+
+<section aria-labelledby="mehr-h">
+<h{{ h }} id="mehr-h">Gut zu wissen</h{{ h }}>
+<ul>
+<li>Das Zertifikat ist nicht geheim. Es macht Ihr Gerät nicht unsicherer: Es gilt nur für die oben genannten
+Adressen.</li>
+{%- if mode == "public" %}
+<li>Dienste mit öffentlicher Adresse (z. B. Webmail) funktionieren auch ohne das Zertifikat; Sie brauchen es für
+interne Adressen. Gäste ohne das Zertifikat sehen dort eine Warnung.</li>
+{%- else %}
+<li>Gäste ohne das Zertifikat sehen eine Warnung des Browsers.</li>
+{%- endif %}
+<li>Fragen? Wenden Sie sich an Ihren Admin.</li>
+</ul>
+</section>

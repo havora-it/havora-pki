@@ -12,7 +12,13 @@
 	# Seite „Zertifikat einrichten“ (havora-pki page) unter /zertifikat/,
 	# auch bei pki.download: public (Rückfall, wenn start.<domain> auf
 	# Stufe 3 kein Zertifikat von Let's Encrypt hat)
+	# Die Wurzel leitet bei pki.download: public auf den Abschnitt der
+	# Startseite (havora-proxy >= 0.17.0), sonst auf die Seite hier
+{%- if download == "public" and not internal_only %}
+	redir / https://{{ hostname('start') }}/#zertifikat 302
+{%- else %}
 	redir / /zertifikat/ 302
+{%- endif %}
 	@havora_pki_page path /zertifikat /zertifikat/*
 	handle @havora_pki_page {
 {% include "page.caddy.j2" %}	}

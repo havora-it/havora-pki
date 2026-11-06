@@ -91,6 +91,40 @@ files:
     dest: /etc/havora/proxy.d/start/pki.caddy
     check: [/usr/sbin/havora-proxy, check]
     reload: [havora-proxy-reload.service]
+# Kachel im Dashboard (start.<domain>/portal/, havora-proxy >= 0.17.0,
+# Modulvertrag portal ab havora-core 0.67.0): öffentlich der Abschnitt der
+# Startseite, intern die Seite unter ca.<domain> (nur im VPN bzw.
+# Firmennetz erreichbar); bei pki.download: off keine
+portal:
+  - id: zertifikat
+    section: apps
+    title: {de: Zertifikat einrichten, en: Set up certificate}
+    description:
+      de: Stammzertifikat der Firma auf Ihren Geräten einrichten (für interne Adressen)
+      en: Install the company root certificate on your devices (for internal addresses)
+    path: /#zertifikat
+    icon: certificate
+    order: 90
+    when: >-
+      config.domain.get("mode", "public") != "local"
+      and config.get("certificates", "letsencrypt") != "pki"
+      and config.get("pki", {}).get("download", "public") == "public"
+  - id: zertifikat-intern
+    section: apps
+    title: {de: Zertifikat einrichten, en: Set up certificate}
+    description:
+      de: Stammzertifikat der Firma auf Ihren Geräten einrichten (nur im VPN bzw. Firmennetz)
+      en: Install the company root certificate on your devices (VPN or company network only)
+    host: ca
+    path: /zertifikat/
+    icon: certificate
+    order: 90
+    when: >-
+      config.get("pki", {}).get("download",
+        "internal" if config.domain.get("mode", "public") == "local" or config.get("certificates", "letsencrypt") == "pki"
+        else "public") == "internal"
+      or (config.get("pki", {}).get("download", "internal") == "public"
+          and (config.domain.get("mode", "public") == "local" or config.get("certificates", "letsencrypt") == "pki"))
 quadlets:
   - file: havora-pki-step-ca.container
 enable:

@@ -11,7 +11,7 @@ Rules-Requires-Root: no
 
 Package: havora-pki
 Architecture: all
-Depends: havora-core (>= 0.44.0), havora-host (>= 0.40.0), havora-proxy (>= 0.14.0), podman, python3, python3-jinja2, openssl, ca-certificates, ${misc:Depends}
+Depends: havora-core (>= 0.44.0), havora-host (>= 0.40.0), havora-proxy (>= 0.17.0), podman, python3, python3-jinja2, openssl, ca-certificates, ${misc:Depends}
 Description: Havora Workspace – eigene Zertifizierungsstelle (step-ca)
  Eigene CA des Servers auf Basis von step-ca, rootless im Container des
  Dienstnutzers hv-pki: ACME-Server für havora-proxy und Geräte im internen
