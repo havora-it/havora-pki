@@ -92,7 +92,7 @@ files:
     check: [/usr/sbin/havora-proxy, check]
     reload: [havora-proxy-reload.service]
 # Kachel im Dashboard (start.<domain>/portal/, havora-proxy >= 0.17.0,
-# Modulvertrag portal ab havora-core 0.66.0): öffentlich der Abschnitt der
+# Modulvertrag portal ab havora-core 0.67.0): öffentlich der Abschnitt der
 # Startseite, intern die Seite unter ca.<domain> (nur im VPN bzw.
 # Firmennetz erreichbar); bei pki.download: off keine
 portal:
