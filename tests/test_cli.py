@@ -56,6 +56,9 @@ def fake_recovery(monkeypatch):
     cli.prompt_recovery_key = lambda args, dataset: state["entered"].pop(0)
     pkg = types.ModuleType("havora")
     pkg.recovery, pkg.recovery_cli = recovery, cli
+    # havora.safefs bleibt das echte (havora-core aus HAVORA_CORE_SRC)
+    import havora.safefs
+    pkg.safefs = havora.safefs
     monkeypatch.setitem(sys.modules, "havora", pkg)
     monkeypatch.setitem(sys.modules, "havora.recovery", recovery)
     monkeypatch.setitem(sys.modules, "havora.recovery_cli", cli)
@@ -459,3 +462,87 @@ def test_page_mode():
     assert cli.common_name("O = A, CN = A Root-CA", "x") == "A Root-CA"
     assert cli.common_name("O=Muster, Söhne, CN=Muster Root-CA", "x") == "Muster Root-CA"
     assert cli.common_name("O = A", "Fallback") == "Fallback"
+
+
+# --- Angriffe über Symlinks und eine fremde Root (havora.safefs): trust und
+# page laufen als root (havora-pki-trust.service), das Home gehört hv-pki.
+# Nur als root aussagekräftig (CI-Container).
+ATTACKER = 65534  # nobody
+needs_root = pytest.mark.skipif(os.geteuid() != 0, reason="Angriffstest braucht root (Container)")
+
+
+def hand_over(home):
+    for p in [home, *home.rglob("*")]:
+        if p.is_dir() and not p.is_symlink():
+            os.chown(p, ATTACKER, ATTACKER)
+
+
+def victim_file(pki):
+    v = pki.tmp / "victim"
+    v.write_text("GEHEIM\n")
+    return v
+
+
+def other_root(pki):
+    d = pki.tmp / "fremd"
+    d.mkdir()
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-keyout", str(d / "k.pem"), "-subj", "/CN=Fremde Root", "-days", "30", "-out", str(d / "c.pem")],
+                   check=True, capture_output=True)
+    return (d / "c.pem").read_bytes()
+
+
+@needs_root
+def test_trust_symlink_root_crt(pki, fake_recovery):
+    assert pki.main(["init"]) == 0
+    before = (pki.tmp / "trust" / "root.pem").read_bytes()
+    crt = pki.home / pki.ROOT_CRT
+    crt.unlink()
+    crt.symlink_to(victim_file(pki))
+    hand_over(pki.home)
+    with pytest.raises(Exception, match="Symlink"):
+        pki.trust(pki.home)
+    with pytest.raises(Exception, match="Symlink"):
+        pki.page(pki.home)
+    assert (pki.tmp / "trust" / "root.pem").read_bytes() == before
+    assert not any(b"GEHEIM" in p.read_bytes() for p in (pki.tmp / "www").rglob("*") if p.is_file())
+
+
+@needs_root
+def test_trust_rejects_other_root(pki, fake_recovery):
+    assert pki.main(["init"]) == 0
+    before = (pki.tmp / "trust" / "root.pem").read_bytes()
+    hand_over(pki.home)
+    (pki.home / pki.ROOT_CRT).write_bytes(other_root(pki))
+    with pytest.raises(pki.PkiError, match="Fingerabdruck"):
+        pki.trust(pki.home)
+    with pytest.raises(pki.PkiError, match="Fingerabdruck"):
+        pki.page(pki.home)
+    assert (pki.tmp / "trust" / "root.pem").read_bytes() == before
+    assert (pki.tmp / "store" / "havora-pki-root.crt").read_bytes() == before
+
+
+def test_trust_fingerprint_from_existing_root(pki, fake_recovery):
+    """Ältere Installation ohne gespeicherten Fingerabdruck: die schon vertraute root.pem gilt."""
+    assert pki.main(["init"]) == 0
+    stored = pki.tmp / "trust" / "root.sha256"
+    expected = pki.cert_info(pki.home / pki.ROOT_CRT)["fingerprint"]
+    assert stored.read_text().strip() == expected
+    stored.unlink()
+    assert pki.trust(pki.home) is False
+    assert stored.read_text().strip() == expected
+    (pki.home / pki.ROOT_CRT).write_bytes(other_root(pki))
+    stored.unlink()
+    with pytest.raises(pki.PkiError, match="Fingerabdruck"):
+        pki.trust(pki.home)
+
+
+@needs_root
+def test_init_symlink_ca_dir(pki, fake_recovery):
+    outside = pki.tmp / "outside"
+    outside.mkdir()
+    (pki.home / "ca" / "certs").symlink_to(outside)
+    hand_over(pki.home)
+    with pytest.raises(Exception, match="Symlink"):
+        pki.cmd_init(argparse.Namespace(key_file=None), pki.home)
+    assert not list(outside.iterdir())

@@ -52,9 +52,17 @@ import tempfile
 import uuid
 from pathlib import Path
 
+# havora.safefs aus havora-core (>= 0.79.0): /srv/hv/pki gehört hv-pki, der
+# dort Einträge durch Symlinks ersetzen kann; safefs folgt ihnen nicht
+sys.path.insert(0, os.environ.get("HAVORA_CORE_LIB", "/usr/share/havora-core"))
+from havora import safefs  # noqa: E402
+
 CONF = Path(os.environ.get("HAVORA_PKI_CONF", "/etc/havora/pki.json"))
 HOME = Path(os.environ.get("HAVORA_PKI_HOME", "/srv/hv/pki"))
 TRUST_DIR = Path(os.environ.get("HAVORA_PKI_TRUST_DIR", "/etc/havora/pki"))
+# Fingerabdruck (SHA-256) der Root, gespeichert bei init (root, außerhalb des
+# Homes von hv-pki): trust und page übernehmen nur diese Root
+FINGERPRINT_FILE = "root.sha256"
 HOST_STORE = Path(os.environ.get("HAVORA_PKI_HOST_STORE", "/usr/local/share/ca-certificates"))
 # Verwaltete GPOs von havora-identity (>= 0.28.0): Definition der GPO
 # „Havora Root-CA“, havora-identity legt sie an und hält sie aktuell
@@ -111,10 +119,10 @@ def secret_fd(value):
     return r
 
 
-def openssl_with_secret(argv, value, flag, what):
+def openssl_with_secret(argv, value, flag, what, data=None):
     fd = secret_fd(value)
     try:
-        return run(["openssl"] + argv + [flag, f"fd:{fd}"], pass_fds=(fd,), what=what)
+        return run(["openssl"] + argv + [flag, f"fd:{fd}"], data=data, pass_fds=(fd,), what=what)
     finally:
         os.close(fd)
 
@@ -161,22 +169,18 @@ def owner():
 
 
 def write(path, data, mode, uid_gid=None):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, mode)
-        if uid_gid:
-            os.chown(tmp, *uid_gid)
-        os.rename(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    """Atomar über havora.safefs (keine Symlink-Folge im Home von hv-pki); fehlende Verzeichnisse gehören root."""
+    uid, gid = uid_gid or (-1, -1)
+    safefs.write_file(str(path), data, mode, uid, gid, parents=True, parent_uid=-1, parent_gid=-1)
+
+
+def own_dir(path, uid_gid, mode=None):
+    """Verzeichnis anlegen (0755 bzw. mode) bzw. übernehmen, Eigentümer setzen; ohne Symlink-Folge."""
+    st = safefs.stat(str(path))
+    if st is None or mode is not None:
+        safefs.ensure_dir(str(path), mode if mode is not None else 0o755, *uid_gid)
+    else:
+        safefs.chown(str(path), *uid_gid)
 
 
 # --- Zertifikate ------------------------------------------------------------
@@ -253,16 +257,20 @@ def encrypt_root_key(key_path, recovery_key):
 
 
 def decrypt_root_key(home, recovery_key, out):
-    data = openssl_with_secret(["pkcs8", "-in", str(home / ROOT_KEY)], recovery_key, "-passin",
-                               "Entschlüsseln des Root-Schlüssels (falscher Wiederherstellungsschlüssel?)")
+    data = openssl_with_secret(["pkcs8"], recovery_key, "-passin",
+                               "Entschlüsseln des Root-Schlüssels (falscher Wiederherstellungsschlüssel?)",
+                               data=safefs.read_bytes(str(home / ROOT_KEY)))
     write(out, data, 0o600)
     return out
 
 
-def cert_info(path):
-    """Ablauf, Fingerabdruck (SHA-256), Subject eines Zertifikats."""
-    out = run(["openssl", "x509", "-noout", "-enddate", "-subject", "-fingerprint", "-sha256", "-nameopt", "utf8",
-               "-in", str(path)], what=f"Lesen von {path}").decode()
+def cert_info(source):
+    """Ablauf, Fingerabdruck (SHA-256), Subject eines Zertifikats (Pfad oder PEM als bytes)."""
+    argv = ["openssl", "x509", "-noout", "-enddate", "-subject", "-fingerprint", "-sha256", "-nameopt", "utf8"]
+    if isinstance(source, bytes):
+        out = run(argv, data=source, what="Lesen der Root").decode()
+    else:
+        out = run(argv + ["-in", str(source)], what=f"Lesen von {source}").decode()
     info = {}
     for line in out.splitlines():
         key, _, value = line.partition("=")
@@ -324,11 +332,42 @@ def expected_fingerprint(conf):
     return (conf.get("root_fingerprint") or "").replace(":", "").lower()
 
 
+def stored_fingerprint(conf=None):
+    """Fingerabdruck der Root, der vertraut wird: bei init gespeichert; sonst (Installation vor 0.5.1)
+    pki.root_fingerprint aus der Antwortdatei bzw. die schon vertraute root.pem, dann gespeichert."""
+    path = TRUST_DIR / FINGERPRINT_FILE
+    wanted = expected_fingerprint(conf if conf is not None else read_conf())
+    if path.exists():
+        stored = path.read_text().strip().lower()
+        if wanted and stored != wanted:
+            raise PkiError(f"gespeicherter Fingerabdruck der Root ({stored}, {path}) weicht von pki.root_fingerprint "
+                           f"({wanted}) ab; nichts geändert")
+        return stored
+    if not wanted and (TRUST_DIR / "root.pem").exists():
+        wanted = cert_info(TRUST_DIR / "root.pem")["fingerprint"]
+    if not wanted:
+        raise PkiError(f"kein gespeicherter Fingerabdruck der Root ({path}): pki.root_fingerprint in die "
+                       "Antwortdatei eintragen (havora-pki info)")
+    write(path, (wanted + "\n").encode(), 0o644)
+    return wanted
+
+
+def trusted_root(home=HOME, conf=None):
+    """Root aus dem Home von hv-pki: ohne Symlink-Folge gelesen und nur mit dem gespeicherten Fingerabdruck."""
+    pem = safefs.read_bytes(str(home / ROOT_CRT))
+    actual = cert_info(pem)["fingerprint"]
+    stored = stored_fingerprint(conf)
+    if actual != stored:
+        raise PkiError(f"Root in {home / ROOT_CRT} ({actual}) hat nicht den gespeicherten Fingerabdruck "
+                       f"({stored}); nichts übernommen")
+    return pem
+
+
 def cmd_init(args, home=HOME):
     conf = read_conf()
     wanted = expected_fingerprint(conf)
     if initialized(home):
-        actual = cert_info(home / ROOT_CRT)["fingerprint"]
+        actual = cert_info(safefs.read_bytes(str(home / ROOT_CRT)))["fingerprint"]
         if wanted and actual != wanted:
             raise PkiError(f"Root auf dem Server ({actual}) weicht von pki.root_fingerprint ({wanted}) ab; "
                            "nichts geändert")
@@ -343,7 +382,7 @@ def cmd_init(args, home=HOME):
     password_file = home / PASSWORD
     if not password_file.exists():
         raise PkiError(f"{password_file} fehlt: erst havora apply (Modul pki)")
-    password = password_file.read_text().strip()
+    password = safefs.read_text(str(password_file)).strip()
     recovery_key, kid = current_recovery_key(args.key_file)
     uid_gid = owner()
     tmp = ram_dir()
@@ -353,20 +392,19 @@ def cmd_init(args, home=HOME):
         enc_root = encrypt_root_key(root_key, recovery_key)
         verify_chain(root_crt, f"{tmp}/int.crt")
         root_pem = Path(root_crt).read_bytes()
-        (home / "root").mkdir(mode=0o700, exist_ok=True)
-        os.chmod(home / "root", 0o700)
+        safefs.ensure_dir(str(home / "root"), 0o700)
         write(home / ROOT_KEY, enc_root, 0o600)
         write(home / ROOT_KID, (kid + "\n").encode(), 0o644)
         for d in ("ca", "ca/certs", "ca/secrets", "ca/db", "ca/config"):
-            (home / d).mkdir(exist_ok=True)
-            os.chown(home / d, *uid_gid)
-        os.chmod(home / "ca/secrets", 0o700)
+            own_dir(home / d, uid_gid, 0o700 if d == "ca/secrets" else None)
         write(home / ROOT_CRT, root_pem, 0o644, uid_gid)
+        # Fingerabdruck außerhalb des Homes von hv-pki: trust/page übernehmen nur diese Root
+        write(TRUST_DIR / FINGERPRINT_FILE, (cert_info(root_pem)["fingerprint"] + "\n").encode(), 0o644)
         write(home / INT_KEY, int_key, 0o600, uid_gid)
         write(home / INT_CRT, int_crt, 0o644, uid_gid)
     finally:
         wipe(tmp)
-    info = cert_info(home / ROOT_CRT)
+    info = cert_info(root_pem)
     log(f"CA eingerichtet: Root {info['fingerprint'][:16]}…, Root-Schlüssel verschlüsselt mit "
         f"Wiederherstellungsschlüssel {kid}")
     trust(home)
@@ -383,8 +421,8 @@ def cmd_renew_intermediate(args, home=HOME):
     conf = read_conf()
     if not initialized(home):
         raise PkiError("CA noch nicht eingerichtet: havora-pki init")
-    password = (home / PASSWORD).read_text().strip()
-    stored_kid = (home / ROOT_KID).read_text().strip()
+    password = safefs.read_text(str(home / PASSWORD)).strip()
+    stored_kid = safefs.read_text(str(home / ROOT_KID)).strip()
     print(f"Der Root-Schlüssel ist mit dem Wiederherstellungsschlüssel {stored_kid} verschlüsselt.", file=sys.stderr)
     recovery_key, kid = entered_recovery_key(args.code_file, check=False)
     if kid != stored_kid:
@@ -393,12 +431,14 @@ def cmd_renew_intermediate(args, home=HOME):
     tmp = ram_dir()
     try:
         root_key = decrypt_root_key(home, recovery_key, f"{tmp}/root.key")
-        int_crt, int_key = make_intermediate(tmp, conf, root_key, str(home / ROOT_CRT), password)
-        verify_chain(home / ROOT_CRT, f"{tmp}/int.crt")
+        root_crt = f"{tmp}/root.crt"
+        write(root_crt, trusted_root(home, conf), 0o600)
+        int_crt, int_key = make_intermediate(tmp, conf, root_key, root_crt, password)
+        verify_chain(root_crt, f"{tmp}/int.crt")
         stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-        for rel in (INT_CRT, INT_KEY):
-            if (home / rel).exists():
-                shutil.copy2(home / rel, home / f"{rel}.{stamp}")
+        for rel, mode in ((INT_CRT, 0o644), (INT_KEY, 0o600)):
+            if safefs.stat(str(home / rel)) is not None:
+                write(home / f"{rel}.{stamp}", safefs.read_bytes(str(home / rel)), mode, uid_gid)
         write(home / INT_KEY, int_key, 0o600, uid_gid)
         write(home / INT_CRT, int_crt, 0o644, uid_gid)
     finally:
@@ -427,7 +467,7 @@ def cmd_rewrap(args, home=HOME):
     if not (home / ROOT_KEY).exists():
         print("havora-pki: kein Root-Schlüssel, nichts zu tun")
         return 0
-    stored_kid = (home / ROOT_KID).read_text().strip()
+    stored_kid = safefs.read_text(str(home / ROOT_KID)).strip()
     if args.hook:
         # Hook von havora recovery rotate-key: alter und neuer Schlüssel je
         # eine Zeile auf stdin (nie als Argument)
@@ -619,10 +659,9 @@ def page_files(home, conf, src=None):
     """Dateien der Seite: index.html, Abschnitt für die Startseite, Root als PEM, DER und Apple-Profil, CSS, Skript."""
     import jinja2
     src = Path(src or PAGE_SRC)
-    crt = home / ROOT_CRT
-    pem = crt.read_bytes()
-    der = run(["openssl", "x509", "-in", str(crt), "-outform", "DER"], what="Root als DER")
-    info = cert_info(crt)
+    pem = trusted_root(home, conf)
+    der = run(["openssl", "x509", "-outform", "DER"], data=pem, what="Root als DER")
+    info = cert_info(pem)
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(src)), autoescape=True,
                              keep_trailing_newline=True, undefined=jinja2.StrictUndefined)
     values = dict(
@@ -657,7 +696,7 @@ def page(home=HOME, conf=None, www=None, info_file=None):
     www = Path(www or WWW)
     target = www / PAGE_PATH
     info_file = Path(info_file or TRUST_DIR / "download.json")
-    if page_mode(conf) == "off" or not (home / ROOT_CRT).exists():
+    if page_mode(conf) == "off" or safefs.stat(str(home / ROOT_CRT)) is None:
         changed = target.exists() or info_file.exists()
         shutil.rmtree(target, ignore_errors=True)
         if info_file.exists():
@@ -689,7 +728,7 @@ def refresh_page(home, conf):
     """Seite nach init; ein Fehler dabei macht die eingerichtete CA nicht rückgängig."""
     try:
         page(home, conf)
-    except (OSError, PkiError) as e:
+    except (OSError, PkiError, safefs.SafeFsError) as e:
         print(f"havora-pki: WARNUNG: Seite „Zertifikat einrichten“ nicht geschrieben ({e}); "
               "erneut: havora-pki page", file=sys.stderr)
 
@@ -714,7 +753,7 @@ def cmd_page(args, home=HOME):
 
 def trust(home=HOME):
     """Root nach /etc/havora/pki/root.pem und in den Speicher des Servers; Container neu starten, die ihn einbinden."""
-    pem = (home / ROOT_CRT).read_bytes()
+    pem = trusted_root(home)
     TRUST_DIR.mkdir(parents=True, exist_ok=True)
     changed = False
     target = TRUST_DIR / "root.pem"
@@ -729,7 +768,7 @@ def trust(home=HOME):
         run(["update-ca-certificates"], what="update-ca-certificates")
         restart_bundle_users()
     # GPO „Havora Root-CA“ für Windows im AD; eine neue Root ersetzt die alte
-    der = run(["openssl", "x509", "-in", str(home / ROOT_CRT), "-outform", "DER"])
+    der = run(["openssl", "x509", "-outform", "DER"], data=pem)
     if write_gpo(der):
         changed = True
     return changed
@@ -809,7 +848,7 @@ def main(argv):
                 "trust": cmd_trust, "page": cmd_page}
     try:
         return commands[args.command](args)
-    except PkiError as e:
+    except (PkiError, safefs.SafeFsError) as e:
         print(f"havora-pki {args.command}: {e}", file=sys.stderr)
         return 1
     except Exception as e:      # HavoraError aus havora-core (Clevis, Eingabe)

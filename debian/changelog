@@ -1,3 +1,24 @@
+havora-pki (0.5.1) unstable; urgency=medium
+
+  * trust und page (havora-pki-trust.service, root): Die Root aus dem Home
+    von hv-pki wird über havora.safefs (havora-core >= 0.79.0) ohne
+    Symlink-Folge gelesen und nur übernommen, wenn ihr Fingerabdruck dem
+    bei init gespeicherten entspricht (/etc/havora/pki/root.sha256).
+    Bisher konnte hv-pki ca/certs/root_ca.crt durch einen Symlink (z. B. auf
+    eine geheime Datei, die dann weltlesbar nach /etc/havora/pki und auf die
+    öffentliche Seite „Zertifikat einrichten“ ging) oder durch eine eigene
+    Root ersetzen, die der Server danach vertraute. Installationen ohne
+    gespeicherten Fingerabdruck übernehmen pki.root_fingerprint bzw. die
+    schon vertraute /etc/havora/pki/root.pem.
+  * init und renew-intermediate schreiben, lesen und legen Verzeichnisse im
+    Home über havora.safefs an (bisher mkdir/chown/chmod und copy2 per Pfad);
+    renew-intermediate signiert mit der geprüften Root, das Entschlüsseln
+    des Root-Schlüssels liest die Datei ohne Symlink-Folge.
+  * Tests: Angriffstests mit Symlinks und fremder Root (als root im
+    CI-Container); pytest mit havora-core aus HAVORA_CORE_SRC.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 07 Nov 2026 20:12:13 +0100
+
 havora-pki (0.5.0) unstable; urgency=medium
 
   * „Zertifikat einrichten“ als Abschnitt der Startseite (Dashboard
