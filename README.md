@@ -11,7 +11,7 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 | ACME | Provisioner `acme` (Server, 30 Tage) und `devices` (Geräte, 365 Tage), nur HTTP-01 |
 | Adresse | `ca.<domain>` über havora-proxy, **nur intern** (WireGuard, `access.internal_networks`), sonst 403 |
 | Seite „Zertifikat einrichten“ | öffentlich als Abschnitt der Startseite `start.<domain>/#zertifikat` (ab 0.5.0, havora-proxy ≥ 0.17.0; `pki.download: public`, Standard bei öffentlicher Domain; `/zertifikat/` leitet dorthin) und `ca.<domain>/zertifikat/` intern; Abschnitt unten |
-| Status | `PKI Root` (CRIT bei Abweichung von `pki.root_fingerprint`, WARN ohne Eintrag), `PKI Zwischen-CA` (WARN 90, CRIT 30 Tage vor Ablauf), `PKI ACME`, `PKI Root-Schlüssel` |
+| Status | `PKI Root` (CRIT bei Abweichung von `pki.root_fingerprint`, WARN ohne Eintrag: `havora-pki pin`), `PKI Zwischen-CA` (WARN 90, CRIT 30 Tage vor Ablauf), `PKI ACME`, `PKI Root-Schlüssel` |
 
 ## Schlüssel und Laufzeiten
 
@@ -38,7 +38,7 @@ pki:
   # domains: [intern.firma.de]    # weitere Domains für die Name Constraints
   # server_lifetime: 30d
   # device_lifetime: 365d
-  # root_fingerprint: 3fa9…       # nach init eintragen: abweichende Root → validate/apply FEHLER, status CRIT
+  # root_fingerprint: 3fa9…       # trägt init selbst ein (answers.d/pki.yaml): abweichende Root → validate/apply FEHLER, status CRIT
   # download: public              # Seite „Zertifikat einrichten“: public | internal | off
 ```
 
@@ -50,12 +50,15 @@ havora-pki init                   # von Hand: Root + Zwischen-CA, Root in den Sp
 havora-pki init --key-file -      # Installer: Wiederherstellungsschlüssel auf stdin statt über Clevis
 havora-pki export --format gpo -o root.json    # pem | der | mobileconfig | gpo
 havora-pki info
+havora-pki pin                    # bestehende Root nach Prüfung in die Antwortdatei (answers.d/pki.yaml)
 havora-pki page                   # Seite „Zertifikat einrichten“ neu schreiben (läuft sonst von selbst)
 havora-pki renew-intermediate     # fragt den Wiederherstellungsschlüssel ab (Ausdruck)
 havora-pki rewrap                 # nach rotate-key ohne Hook: alten Ausdruck eingeben
 ```
 
 `init` ist nicht interaktiv und ändert nichts, wenn die CA schon steht. `havora apply` ruft es über `hooks.apply` (`module/bin/init`), solange die Zwischen-CA fehlt; scheitert es (z. B. Tang nicht erreichbar), bricht `apply` am Ende ab und versucht es beim nächsten Mal erneut. Steht `pki.root_fingerprint` in der Antwortdatei, legt `init` keine neue Root an (Backup zurückspielen) und weist eine abweichende ab. Nach `havora recovery rotate-key` verschlüsselt der Hook `/usr/lib/havora/recovery-rotate.d/pki` den Root-Schlüssel neu.
+
+**Fingerabdruck in der Antwortdatei (ab 0.6.0, ADR 0027):** Nach dem Erzeugen trägt `init` den Fingerabdruck der neuen Root selbst ein, als Ergänzungsdatei `/var/lib/havora/answers.d/pki.yaml` neben der Antwortdatei (`supplements: [pki.root_fingerprint]` in `module.yaml`, abgelegt über `havora answers import`, Datei 0600, nichts Geheimes). Die `havora.yaml` selbst bleibt unberührt; steht dort schon ein Wert, wird nur verglichen (ein anderer Wert ist ein Konflikt, nichts wird überschrieben). Server mit älterer CA: `havora-pki pin` zeigt Fingerabdruck und Ablauf, trägt nach Bestätigung (bzw. `--yes`) ein und verweigert bei einem anderen eingetragenen Wert oder einer Root, die nicht die bei `init` gespeicherte ist (`/etc/havora/pki/root.sha256`); danach `havora apply`. `apply` und `status` tragen bewusst nichts selbst ein: Eine untergeschobene Root würde sonst still festgeschrieben. `PKI Root` im Status liest den Wert auch direkt aus `answers.d`, gilt also schon vor dem nächsten `apply`.
 
 **Root per GPO (Windows im AD, ab 0.4.0):** `havora-pki trust` (nach `init`, beim Start über `havora-pki-trust.service`) schreibt die Definition der GPO „Havora Root-CA“ nach `/etc/havora/gpo.d/pki-root.json`. havora-identity (≥ 0.28.0, „verwaltete GPOs“) legt die GPO an, verknüpft sie mit der Domäne und ersetzt ihren Inhalt bei einer neuen Root vollständig (die alte Root fällt heraus). Nichts mehr von Hand. Eine früher von Hand angelegte GPO „Havora Root-CA“ (ohne Kennzeichnung) lässt havora-identity unberührt und meldet WARN: sie löschen (`samba-tool gpo del <GUID> -U Administrator`). `havora-pki export --format gpo` liefert weiter die Eingabe für `samba-tool gpo load`.
 
