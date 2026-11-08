@@ -265,3 +265,9 @@ def test_check_root_contract():
     entry = META["checks"][0]
     assert entry["run"] == "bin/check-root" and entry["path"] == "pki/root_fingerprint"
     assert (MODULE / entry["run"]).stat().st_mode & 0o111
+
+
+def test_supplement_contract():
+    """Fingerabdruck der Root als Ergänzungsdatei (havora-pki init/pin): nur dieser Pfad ist frei."""
+    assert META["supplements"] == ["pki.root_fingerprint"]
+    assert "root_fingerprint" in SCHEMA["properties"]["pki"]["properties"]

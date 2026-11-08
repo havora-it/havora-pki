@@ -82,8 +82,22 @@ def pki(tmp_path, monkeypatch):
     monkeypatch.setenv("HAVORA_GPO_DIR", str(tmp_path / "gpo.d"))
     monkeypatch.setenv("HAVORA_PKI_WWW", str(tmp_path / "www" / "pki"))
     monkeypatch.setenv("HAVORA_PKI_PAGE_SRC", str(ROOT / "module" / "page"))
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "havora.yaml").write_text("schema_version: \"1.4\"\npki: {}\n")
+    monkeypatch.setenv("HAVORA_CONFIG", str(tmp_path / "state" / "havora.yaml"))
     cli = load_cli()
     calls = []
+    imported = []
+
+    def import_supplement(text):
+        """Ersatz für havora answers import: legt answers.d/pki.yaml ab (0600)."""
+        imported.append(text)
+        d = tmp_path / "state" / "answers.d"
+        d.mkdir(mode=0o700, exist_ok=True)
+        (d / "pki.yaml").write_text(text)
+        os.chmod(d / "pki.yaml", 0o600)
+    monkeypatch.setattr(cli, "import_supplement", import_supplement)
+    cli.imported = imported
     monkeypatch.setattr(cli, "start", lambda restart=False: calls.append(("start", restart)))
     monkeypatch.setattr(cli, "restart_bundle_users", lambda: calls.append(("restart_bundle",)))
     real_run = cli.run
@@ -210,7 +224,7 @@ def test_init_root_fingerprint(pki, fake_recovery, capsys):
     assert pki.main(["init"]) == 0
     out = capsys.readouterr().out
     fp = pki.cert_info(pki.home / pki.ROOT_CRT)["fingerprint"]
-    assert f"root_fingerprint: {fp}" in out
+    assert f"SHA-256 {fp}" in out and "Fingerabdruck eingetragen" in out
     conf["root_fingerprint"] = ":".join(fp[i:i + 2].upper() for i in range(0, 64, 2))
     pki.CONF.write_text(json.dumps(conf))
     assert pki.main(["init"]) == 0
@@ -546,3 +560,144 @@ def test_init_symlink_ca_dir(pki, fake_recovery):
     with pytest.raises(Exception, match="Symlink"):
         pki.cmd_init(argparse.Namespace(key_file=None), pki.home)
     assert not list(outside.iterdir())
+
+
+# --- Fingerabdruck in der Antwortdatei (answers.d/pki.yaml) ------------------
+
+def supplement(pki):
+    return pki.tmp / "state" / "answers.d" / "pki.yaml"
+
+
+def test_init_pins_fingerprint(pki, fake_recovery):
+    """init trägt den Fingerabdruck der neuen Root in answers.d/pki.yaml ein, die havora.yaml bleibt."""
+    import re
+    import yaml
+    answers = pki.tmp / "state" / "havora.yaml"
+    before = answers.read_bytes()
+    assert pki.main(["init"]) == 0
+    fp = pki.cert_info(pki.home / pki.ROOT_CRT)["fingerprint"]
+    data = yaml.safe_load(supplement(pki).read_text())
+    assert data == {"pki": {"root_fingerprint": fp}}
+    schema = json.loads((ROOT / "module" / "schema.json").read_text())
+    assert re.match(schema["properties"]["pki"]["properties"]["root_fingerprint"]["pattern"], fp)
+    assert oct(supplement(pki).stat().st_mode & 0o777) == "0o600"
+    assert answers.read_bytes() == before
+    # nichts Geheimes: nur Kommentar und Fingerabdruck
+    assert "KEY" not in pki.imported[0] and "passwort" not in pki.imported[0]
+    # erneut: CA eingerichtet, nichts neu eingetragen
+    assert pki.main(["init"]) == 0 and len(pki.imported) == 1
+
+
+def test_init_pin_failure_keeps_ca(pki, fake_recovery, monkeypatch, capsys):
+    def fail(text):
+        raise pki.PkiError("havora answers import gescheitert: Test")
+    monkeypatch.setattr(pki, "import_supplement", fail)
+    assert pki.main(["init"]) == 0
+    assert (pki.home / pki.INT_CRT).exists()
+    assert "nachholen mit havora-pki pin" in capsys.readouterr().err
+
+
+def test_init_does_not_overwrite_other_value(pki, fake_recovery, capsys):
+    """Steht in der havora.yaml (noch nicht angewendet) ein anderer Wert: nur vergleichen, nichts schreiben."""
+    answers = pki.tmp / "state" / "havora.yaml"
+    answers.write_text("pki:\n  root_fingerprint: " + "ab" * 32 + "\n")
+    assert pki.main(["init"]) == 0
+    assert not pki.imported and not supplement(pki).exists()
+    assert "steht schon pki.root_fingerprint" in capsys.readouterr().err
+    assert answers.read_text() == "pki:\n  root_fingerprint: " + "ab" * 32 + "\n"
+
+
+def test_init_existing_ca_only_hints(pki, fake_recovery, monkeypatch, capsys):
+    """Eine schon eingerichtete Root trägt init nicht ein (könnte untergeschoben sein), es weist auf pin hin."""
+    monkeypatch.setattr(pki, "import_supplement", lambda text: (_ for _ in ()).throw(pki.PkiError("aus")))
+    assert pki.main(["init"]) == 0
+    capsys.readouterr()
+    imported = []
+    monkeypatch.setattr(pki, "import_supplement", imported.append)
+    assert pki.main(["init"]) == 0
+    assert not imported and "havora-pki pin" in capsys.readouterr().out
+
+
+def pinless_init(pki, monkeypatch):
+    real = pki.import_supplement
+    monkeypatch.setattr(pki, "import_supplement", lambda text: (_ for _ in ()).throw(pki.PkiError("aus")))
+    assert pki.main(["init"]) == 0
+    monkeypatch.setattr(pki, "import_supplement", real)
+    pki.imported.clear()
+    return pki.cert_info(pki.home / pki.ROOT_CRT)["fingerprint"]
+
+
+def test_pin(pki, fake_recovery, monkeypatch, capsys):
+    import yaml
+    fp = pinless_init(pki, monkeypatch)
+    capsys.readouterr()
+    assert pki.main(["pin", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert pki.fingerprint_rows(fp)[0] in out and "gültig bis" in out and "havora apply" in out
+    assert yaml.safe_load(supplement(pki).read_text())["pki"]["root_fingerprint"] == fp
+    # zweites Mal: nichts zu tun
+    assert pki.main(["pin", "--yes"]) == 0
+    assert len(pki.imported) == 1 and "nichts zu tun" in capsys.readouterr().out
+
+
+def test_pin_same_value_in_answers(pki, fake_recovery, monkeypatch, capsys):
+    fp = pinless_init(pki, monkeypatch)
+    colons = ":".join(fp[i:i + 2].upper() for i in range(0, 64, 2))
+    (pki.tmp / "state" / "havora.yaml").write_text(f"pki:\n  root_fingerprint: \"{colons}\"\n")
+    assert pki.main(["pin", "--yes"]) == 0
+    assert not pki.imported and "nichts zu tun" in capsys.readouterr().out
+
+
+def test_pin_refuses_other_value(pki, fake_recovery, monkeypatch, capsys):
+    pinless_init(pki, monkeypatch)
+    d = pki.tmp / "state" / "answers.d"
+    d.mkdir()
+    (d / "alt.yaml").write_text("pki:\n  root_fingerprint: " + "cd" * 32 + "\n")
+    assert pki.main(["pin", "--yes"]) == 1
+    assert "steht schon pki.root_fingerprint" in capsys.readouterr().err and not pki.imported
+
+
+def test_pin_refuses_swapped_root(pki, fake_recovery, monkeypatch, capsys):
+    """Root im Home von hv-pki ersetzt: nicht die bei init gespeicherte, pin trägt nichts ein."""
+    pinless_init(pki, monkeypatch)
+    (pki.TRUST_DIR / pki.FINGERPRINT_FILE).write_text("ef" * 32 + "\n")
+    assert pki.main(["pin", "--yes"]) == 1
+    assert "nicht die bei init gespeicherte" in capsys.readouterr().err and not pki.imported
+
+
+def test_pin_asks(pki, fake_recovery, monkeypatch, capsys):
+    pinless_init(pki, monkeypatch)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert pki.main(["pin"]) == 1
+    assert "nur mit --yes" in capsys.readouterr().err
+    answers = iter(["n", "j"])
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    assert pki.main(["pin"]) == 1 and not pki.imported
+    assert pki.main(["pin"]) == 0 and len(pki.imported) == 1
+
+
+def test_pin_without_ca(pki, capsys):
+    assert pki.main(["pin", "--yes"]) == 1
+    assert "noch nicht eingerichtet" in capsys.readouterr().err
+
+
+def test_supplement_accepted_by_core(tmp_path):
+    """havora-core (answers.d): pki gibt pki.root_fingerprint frei; gleicher Wert in der havora.yaml ist
+    kein Konflikt, ein anderer schon."""
+    import yaml
+    from havora import supplements
+    from havora.errors import HavoraError
+    meta = yaml.safe_load((ROOT / "module" / "module.yaml").read_text())
+    fragment = json.loads((ROOT / "module" / "schema.json").read_text())
+    module = types.SimpleNamespace(name="pki", meta=meta, fragment=fragment)
+    cli = load_cli()
+    fp = "12" * 32
+    (tmp_path / "answers.d").mkdir()
+    (tmp_path / "answers.d" / "pki.yaml").write_text(cli.supplement_text(fp))
+    cfg = tmp_path / "havora.yaml"
+    merged, sources = supplements.merge(cfg, {"pki": {}}, {"pki": module})
+    assert merged["pki"]["root_fingerprint"] == fp and "pki.root_fingerprint" in sources
+    supplements.merge(cfg, {"pki": {"root_fingerprint": fp}}, {"pki": module})
+    with pytest.raises(HavoraError):
+        supplements.merge(cfg, {"pki": {"root_fingerprint": "34" * 32}}, {"pki": module})

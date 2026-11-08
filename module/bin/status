@@ -4,7 +4,9 @@ status (module.yaml: status_checks). Ausgabe im Format des Checkmk-Local-
 Checks ohne Präfix; nur lesend, läuft als root.
 
 PKI Root: wie pki.root_fingerprint in der Antwortdatei (CRIT bei Abweichung,
-WARN ohne Eintrag).
+WARN ohne Eintrag: festschreiben mit havora-pki pin). Den Wert rendert apply
+nach status.env; steht er nur in einer Ergänzungsdatei (answers.d, z. B. von
+init während apply eingetragen), gilt er schon vor dem nächsten apply.
 PKI Zwischen-CA: Ablauf (WARN 90, CRIT 30 Tage vorher; erneuern mit
 havora-pki renew-intermediate), WARN, solange havora-pki init fehlt.
 PKI ACME: Verzeichnis von step-ca über 127.0.0.1:9000, Zertifikat gegen die
@@ -13,7 +15,8 @@ PKI Root-Schlüssel: verschlüsselt mit dem heutigen Wiederherstellungs-
 schlüssel (Kennung wie org.havora:key-id an <pool>/hv, ADR 0025); sonst
 WARN bis havora-pki rewrap.
 
-Umgebung: HAVORA_HOME (Standard /srv/hv/pki); für Tests HAVORA_PKI_KEY_ID
+Umgebung: HAVORA_HOME (Standard /srv/hv/pki), HAVORA_CONFIG (Antwortdatei,
+Standard /var/lib/havora/havora.yaml); für Tests HAVORA_PKI_KEY_ID
 (ersetzt die Abfrage bei ZFS) und HAVORA_PKI_NOW (ISO-Datum).
 """
 import datetime
@@ -28,6 +31,7 @@ OK, WARN, CRIT, UNKNOWN = 0, 1, 2, 3
 HOME = Path(os.environ.get("HAVORA_HOME") or "/srv/hv/pki")
 WARN_DAYS, CRIT_DAYS = 90, 30
 UNLOCK_CONF = "/etc/havora/unlock.conf"
+ANSWERS = Path(os.environ.get("HAVORA_CONFIG") or "/var/lib/havora/havora.yaml")
 
 
 def line(state, name, text, metric="-"):
@@ -63,15 +67,36 @@ def fingerprint(path):
     return out.strip().split("=", 1)[1].replace(":", "").lower()
 
 
+def supplement_fingerprint():
+    """pki.root_fingerprint aus answers.d neben der Antwortdatei (havora-pki init bzw. pin), sonst ""."""
+    import yaml
+    directory = ANSWERS.parent / "answers.d"
+    if not directory.is_dir():
+        return ""
+    for path in sorted(directory.glob("*.yaml")):
+        if path.name.startswith("."):
+            continue
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        section = data.get("pki") if isinstance(data, dict) else None
+        value = section.get("root_fingerprint") if isinstance(section, dict) else None
+        if value:
+            return str(value).replace(":", "").strip().lower()
+    return ""
+
+
 def root():
     """Root wie in der Antwortdatei (pki.root_fingerprint): CRIT bei Abweichung, WARN ohne Eintrag."""
     crt = HOME / "ca/certs/root_ca.crt"
     if not crt.exists():
         return None
     actual = fingerprint(crt)
-    wanted = settings().get("ROOT_FINGERPRINT", "")
+    wanted = settings().get("ROOT_FINGERPRINT", "") or supplement_fingerprint()
     if not wanted:
-        return WARN, f"Fingerabdruck nicht in der Antwortdatei: pki.root_fingerprint: {actual}"
+        return WARN, (f"Fingerabdruck nicht in der Antwortdatei (SHA-256 {actual}): prüfen und eintragen mit "
+                      "havora-pki pin")
     if wanted != actual:
         return CRIT, (f"Root auf dem Server {actual[:16]}… weicht von der Antwortdatei {wanted[:16]}… ab: "
                       "Geräte vertrauen ihr nicht; Backup zurückspielen oder Antwortdatei und Verteilung ändern")
