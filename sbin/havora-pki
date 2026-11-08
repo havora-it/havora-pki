@@ -8,7 +8,15 @@
         verschlüsselt mit dem Wiederherstellungsschlüssel (ADR 0025) unter
         /srv/hv/pki/root; der Schlüssel kommt wie bei havora recovery print
         über Clevis bzw. aus --key-file (Installer). Nicht interaktiv; ist die
-        CA schon eingerichtet, ändert init nichts.
+        CA schon eingerichtet, ändert init nichts. Den Fingerabdruck der neuen
+        Root trägt init selbst in die Ergänzungsdatei answers.d/pki.yaml neben
+        der Antwortdatei ein (pki.root_fingerprint, havora answers import).
+  havora-pki pin [--yes]
+        Für Server, deren Root noch nicht in der Antwortdatei steht: zeigt
+        Fingerabdruck und Ablauf der Root und trägt sie nach Bestätigung (bzw.
+        mit --yes) in answers.d/pki.yaml ein. Verweigert, wenn schon ein
+        anderer Fingerabdruck eingetragen ist oder die Root nicht die bei init
+        gespeicherte ist.
   havora-pki renew-intermediate [--code-file DATEI|-]
         Neue Zwischen-CA mit der Root signieren; fragt den
         Wiederherstellungsschlüssel ab (Ausdruck, wie havora unlock --recovery).
@@ -63,6 +71,13 @@ TRUST_DIR = Path(os.environ.get("HAVORA_PKI_TRUST_DIR", "/etc/havora/pki"))
 # Fingerabdruck (SHA-256) der Root, gespeichert bei init (root, außerhalb des
 # Homes von hv-pki): trust und page übernehmen nur diese Root
 FINGERPRINT_FILE = "root.sha256"
+# Antwortdatei (havora-core); daneben answers.d/ mit Ergänzungsdateien
+# (havora-core >= 0.72.0). init und pin legen den Fingerabdruck der Root als
+# answers.d/pki.yaml ab (module.yaml: supplements), die Antwortdatei selbst
+# bleibt unberührt
+ANSWERS = Path(os.environ.get("HAVORA_CONFIG", "/var/lib/havora/havora.yaml"))
+SUPPLEMENT_NAME = "pki"
+HAVORA = os.environ.get("HAVORA_BIN", "havora")
 HOST_STORE = Path(os.environ.get("HAVORA_PKI_HOST_STORE", "/usr/local/share/ca-certificates"))
 # Verwaltete GPOs von havora-identity (>= 0.28.0): Definition der GPO
 # „Havora Root-CA“, havora-identity legt sie an und hält sie aktuell
@@ -328,8 +343,76 @@ def initialized(home=HOME):
     return (home / INT_CRT).exists() and (home / ROOT_KEY).exists()
 
 
+def normalize(fingerprint):
+    return str(fingerprint or "").replace(":", "").strip().lower()
+
+
 def expected_fingerprint(conf):
-    return (conf.get("root_fingerprint") or "").replace(":", "").lower()
+    return normalize(conf.get("root_fingerprint"))
+
+
+# --- Fingerabdruck in der Antwortdatei (answers.d/pki.yaml) -----------------
+
+def pinned_fingerprints(answers=None):
+    """{Datei: Fingerabdruck} aus der Antwortdatei und den Ergänzungsdateien (pki.root_fingerprint)."""
+    import yaml
+    answers = Path(answers or ANSWERS)
+    paths = [answers]
+    supplements = answers.parent / "answers.d"
+    if supplements.is_dir():
+        paths += sorted(p for p in supplements.iterdir()
+                        if p.suffix == ".yaml" and p.is_file() and not p.name.startswith("."))
+    found = {}
+    for path in paths:
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except yaml.YAMLError as e:
+            raise PkiError(f"{path}: kein gültiges YAML ({e})") from e
+        section = data.get("pki") if isinstance(data, dict) else None
+        value = section.get("root_fingerprint") if isinstance(section, dict) else None
+        if value:
+            found[path] = normalize(value)
+    return found
+
+
+def supplement_path():
+    return ANSWERS.parent / "answers.d" / f"{SUPPLEMENT_NAME}.yaml"
+
+
+def supplement_text(fingerprint):
+    return ("# Von havora-pki eingetragen (init bzw. pin, ADR 0027): Fingerabdruck (SHA-256)\n"
+            "# der eigenen Root-CA, nicht geheim. validate und apply weisen eine andere Root\n"
+            "# auf dem Server zurück. Ändern nur bei einer gewollt neuen Root.\n"
+            f"pki:\n  root_fingerprint: \"{fingerprint}\"\n")
+
+
+def import_supplement(text):
+    """Ergänzung über havora answers import ablegen: prüft wie validate (Konflikte, Schema), Datei 0600."""
+    try:
+        result = subprocess.run([HAVORA, "answers", "import", "-", "--name", SUPPLEMENT_NAME, "-c", str(ANSWERS)],
+                                input=text, text=True, capture_output=True, check=False)
+    except FileNotFoundError as e:
+        raise PkiError(f"Befehl fehlt: {HAVORA} (havora-core)") from e
+    if result.returncode != 0:
+        raise PkiError("havora answers import gescheitert: " +
+                       " ".join((result.stderr or result.stdout).split()))
+
+
+def pin(fingerprint, pinned=None):
+    """Fingerabdruck eintragen; True, wenn geschrieben, False, wenn er schon drinsteht.
+    Ein anderer eingetragener Fingerabdruck wird nie überschrieben (PkiError)."""
+    pinned = pinned_fingerprints() if pinned is None else pinned
+    for path, value in pinned.items():
+        if value != fingerprint:
+            raise PkiError(f"in {path} steht schon pki.root_fingerprint {value}, die Root auf dem Server hat "
+                           f"{fingerprint}: nichts geändert. Backup von <pool>/hv/pki zurückspielen oder, wenn "
+                           "die neue Root gewollt ist, den alten Eintrag entfernen und die Root neu verteilen")
+    if pinned:
+        return False
+    import_supplement(supplement_text(fingerprint))
+    return True
 
 
 def stored_fingerprint(conf=None):
@@ -346,8 +429,8 @@ def stored_fingerprint(conf=None):
     if not wanted and (TRUST_DIR / "root.pem").exists():
         wanted = cert_info(TRUST_DIR / "root.pem")["fingerprint"]
     if not wanted:
-        raise PkiError(f"kein gespeicherter Fingerabdruck der Root ({path}): pki.root_fingerprint in die "
-                       "Antwortdatei eintragen (havora-pki info)")
+        raise PkiError(f"kein gespeicherter Fingerabdruck der Root ({path}): prüfen und in die Antwortdatei "
+                       "eintragen mit havora-pki pin")
     write(path, (wanted + "\n").encode(), 0o644)
     return wanted
 
@@ -374,6 +457,14 @@ def cmd_init(args, home=HOME):
         print(f"havora-pki: CA schon eingerichtet ({home / ROOT_CRT}), nichts geändert")
         trust(home)
         refresh_page(home, conf)
+        # Kein automatisches Eintragen einer schon vorhandenen Root (ADR 0027,
+        # Nachtrag 2026-11-08): Sie könnte untergeschoben sein; pin fragt nach
+        try:
+            if not wanted and not pinned_fingerprints():
+                print("havora-pki: Fingerabdruck der Root steht nicht in der Antwortdatei: prüfen und "
+                      "eintragen mit havora-pki pin")
+        except PkiError as e:
+            print(f"havora-pki: WARNUNG: {e}", file=sys.stderr)
         return 0
     if wanted:
         raise PkiError(f"die Antwortdatei erwartet die Root {wanted} (pki.root_fingerprint), auf dem Server ist "
@@ -412,8 +503,60 @@ def cmd_init(args, home=HOME):
     refresh_page(home, conf)
     print(f"havora-pki: CA eingerichtet. Root-CA SHA-256 {info['fingerprint']}, gültig bis "
           f"{info['not_after']:%Y-%m-%d}. Root-Schlüssel nur verschlüsselt mit dem Wiederherstellungsschlüssel "
-          f"{kid}. Verteilen: havora-pki export\n"
-          f"In die Antwortdatei eintragen:\n  pki:\n    root_fingerprint: {info['fingerprint']}")
+          f"{kid}. Verteilen: havora-pki export")
+    # Die Root ist eben hier entstanden: Fingerabdruck ohne Rückfrage eintragen
+    # (ADR 0027 Abschnitt 8). Scheitert das, bleibt die CA eingerichtet
+    try:
+        if pin(info["fingerprint"]):
+            log(f"Fingerabdruck der Root nach {supplement_path()} eingetragen")
+            print(f"havora-pki: Fingerabdruck eingetragen: {supplement_path()} (pki.root_fingerprint)")
+        else:
+            print("havora-pki: Fingerabdruck steht schon in der Antwortdatei")
+    except (PkiError, OSError) as e:
+        print(f"havora-pki: WARNUNG: Fingerabdruck nicht eingetragen ({e}); nachholen mit havora-pki pin",
+              file=sys.stderr)
+    return 0
+
+
+def cmd_pin(args, home=HOME):
+    """Root einer bestehenden CA nach Bestätigung in die Antwortdatei (answers.d/pki.yaml)."""
+    if safefs.stat(str(home / ROOT_CRT)) is None:
+        raise PkiError("CA noch nicht eingerichtet: havora-pki init (trägt den Fingerabdruck selbst ein)")
+    info = cert_info(safefs.read_bytes(str(home / ROOT_CRT)))
+    fp = info["fingerprint"]
+    # Gegen die bei init gespeicherte bzw. schon vertraute Root (außerhalb
+    # des Homes von hv-pki, nur root schreibt dort)
+    stored = TRUST_DIR / FINGERPRINT_FILE
+    if stored.exists() and stored.read_text().strip().lower() != fp:
+        raise PkiError(f"Root in {home / ROOT_CRT} ({fp}) ist nicht die bei init gespeicherte "
+                       f"({stored.read_text().strip()}, {stored}): nichts eingetragen")
+    if (TRUST_DIR / "root.pem").exists() and cert_info(TRUST_DIR / "root.pem")["fingerprint"] != fp:
+        raise PkiError(f"Root in {home / ROOT_CRT} ({fp}) ist nicht die vertraute {TRUST_DIR / 'root.pem'}: "
+                       "nichts eingetragen")
+    pinned = pinned_fingerprints()
+    print(f"Root-CA:     {info['subject']}\n  SHA-256     " + "\n              ".join(fingerprint_rows(fp)) +
+          f"\n  gültig bis  {info['not_after']:%Y-%m-%d}")
+    if pinned and all(v == fp for v in pinned.values()):
+        print(f"havora-pki: steht schon in der Antwortdatei ({', '.join(str(p) for p in pinned)}), nichts zu tun")
+        return 0
+    for path, value in pinned.items():
+        if value != fp:
+            raise PkiError(f"in {path} steht schon pki.root_fingerprint {value}, die Root auf dem Server hat "
+                           "einen anderen: nichts geändert. Backup von <pool>/hv/pki zurückspielen oder, wenn "
+                           "die neue Root gewollt ist, den alten Eintrag entfernen und die Root neu verteilen")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise PkiError("ohne Terminal nur mit --yes")
+        print("Vergleichen Sie den Fingerabdruck mit dem Einrichtungsblatt bzw. mit einem Gerät, dem die Root "
+              "schon vertraut (Seite „Zertifikat einrichten“). Eingetragen weisen validate und apply jede "
+              "andere Root zurück.")
+        answer = input(f"Fingerabdruck nach {supplement_path()} eintragen? [j/N] ")
+        if answer.strip().lower() not in ("j", "ja", "y", "yes"):
+            print("havora-pki: nichts eingetragen")
+            return 1
+    pin(fp, pinned)
+    log(f"Fingerabdruck der Root nach {supplement_path()} eingetragen (pin)")
+    print(f"havora-pki: eingetragen: {supplement_path()} (pki.root_fingerprint). Weiter mit: havora apply")
     return 0
 
 
@@ -836,6 +979,8 @@ def main(argv):
     p = sub.add_parser("export")
     p.add_argument("--format", choices=["pem", "der", "mobileconfig", "gpo"], default="pem")
     p.add_argument("-o", "--output")
+    p = sub.add_parser("pin")
+    p.add_argument("--yes", action="store_true", help="ohne Rückfrage eintragen")
     sub.add_parser("trust")
     sub.add_parser("info")
     sub.add_parser("page")
@@ -844,7 +989,7 @@ def main(argv):
         print(f"havora-pki {args.command} braucht root-Rechte", file=sys.stderr)
         return 1
     commands = {"init": cmd_init, "renew-intermediate": cmd_renew_intermediate, "rewrap": cmd_rewrap,
-                "export": cmd_export, "info": cmd_info,
+                "export": cmd_export, "info": cmd_info, "pin": cmd_pin,
                 "trust": cmd_trust, "page": cmd_page}
     try:
         return commands[args.command](args)

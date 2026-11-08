@@ -1,4 +1,4 @@
-.TH HAVORA-PKI 8 "2026-11-03" "havora-pki 0.3.0" "Havora Workspace"
+.TH HAVORA-PKI 8 "2026-11-08" "havora-pki 0.6.0" "Havora Workspace"
 .SH NAME
 havora-pki \- eigene Zertifizierungsstelle (step-ca) auf Havora-Servern
 .SH SYNOPSIS
@@ -22,6 +22,9 @@ havora-pki \- eigene Zertifizierungsstelle (step-ca) auf Havora-Servern
 .BR pem | der | mobileconfig | gpo ]
 .RB [ \-o
 .IR DATEI ]
+.br
+.B havora-pki pin
+.RB [ \-\-yes ]
 .br
 .B havora-pki trust
 .br
@@ -55,6 +58,26 @@ bzw. aus
 z. B. im Installer), trägt die Root in den Zertifikatsspeicher des Servers
 ein und startet step-ca. Nicht interaktiv; ist die CA schon eingerichtet,
 ändert init nichts. Voraussetzung: havora apply mit aktivem Modul pki.
+Den Fingerabdruck der neuen Root trägt init selbst als Ergänzungsdatei
+/var/lib/havora/answers.d/pki.yaml neben der Antwortdatei ein
+(pki.root_fingerprint, über
+.BR "havora answers import" ;
+Datei 0600). Die Antwortdatei selbst bleibt unverändert; steht dort schon
+ein Wert, wird nur verglichen. Eine schon eingerichtete Root trägt init
+nicht ein, sondern verweist auf
+.BR pin .
+.TP
+.B pin
+Für Server, deren Root noch nicht in der Antwortdatei steht (eingerichtet
+vor havora-pki 0.6.0): zeigt Subject, Fingerabdruck und Ablauf der Root und
+trägt den Fingerabdruck nach Bestätigung (bzw. mit
+.BR \-\-yes )
+in answers.d/pki.yaml ein. Verweigert, wenn in der Antwortdatei bzw. einer
+Ergänzungsdatei schon ein anderer Fingerabdruck steht oder die Root nicht
+die bei init gespeicherte ist (/etc/havora/pki/root.sha256). Danach
+.BR "havora apply" .
+Bewusst kein automatisches Eintragen in apply oder status: Eine
+untergeschobene Root würde sonst still festgeschrieben (ADR 0027).
 .TP
 .B renew-intermediate
 Neue Zwischen-CA (neuer Schlüssel), signiert mit der Root. Fragt den

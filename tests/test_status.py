@@ -34,8 +34,16 @@ def test_root_fingerprint(tmp_path):
     fp = subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256", "-in",
                          str(tmp_path / "ca/certs/root_ca.crt")], capture_output=True, text=True,
                         check=True).stdout.split("=", 1)[1].strip().replace(":", "").lower()
-    line = status(tmp_path)["PKI Root"]
-    assert line.startswith("1 ") and f"pki.root_fingerprint: {fp}" in line
+    env = {"HAVORA_CONFIG": str(tmp_path / "state" / "havora.yaml")}
+    line = status(tmp_path, **env)["PKI Root"]
+    assert line.startswith("1 ") and f"SHA-256 {fp}" in line and "havora-pki pin" in line
+    # nur in answers.d (init bzw. pin während apply, status.env noch alt): gilt schon
+    (tmp_path / "state" / "answers.d").mkdir(parents=True)
+    (tmp_path / "state" / "answers.d" / "pki.yaml").write_text(f'pki:\n  root_fingerprint: "{fp}"\n')
+    assert status(tmp_path, **env)["PKI Root"].startswith("0 ")
+    (tmp_path / "state" / "answers.d" / "pki.yaml").write_text('pki:\n  root_fingerprint: "' + "0" * 64 + '"\n')
+    assert status(tmp_path, **env)["PKI Root"].startswith("2 ")
+    (tmp_path / "state" / "answers.d" / "pki.yaml").unlink()
     with open(tmp_path / "status.env", "a") as f:
         f.write(f"ROOT_FINGERPRINT={fp}\n")
     assert status(tmp_path)["PKI Root"].startswith("0 ")
