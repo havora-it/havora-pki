@@ -1,3 +1,13 @@
+havora-pki (0.8.0) unstable; urgency=medium
+
+  * Erreichbarkeit nach ADR 0042: ca.<domain> als Dienst pki.ca (class
+    internal) unter exposure statt internal_hostnames; Caddy-Block mit
+    visibility('ca'). ACME für Geräte und die Seite „Zertifikat einrichten“
+    unter ca.<domain> bleiben nur intern; havora exposure list zeigt sie mit
+    Begründung. Depends havora-core (>= 0.120.0), havora-proxy (>= 0.24.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 22:50:00 +0100
+
 havora-pki (0.7.0) unstable; urgency=medium
 
   * Provisioner acme nimmt TLS-ALPN-01 an (zusätzlich zu HTTP-01): Caddy

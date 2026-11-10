@@ -22,8 +22,23 @@ datasets:
 requires: [host, proxy]
 # ca.<domain>, übersteuerbar mit domain.hostnames.ca. Nur intern
 # (Entscheidung Thorsten 2026-11-03): kein öffentlicher DNS-Record, unbound
-# beantwortet den Namen mit der internen Adresse (havora-core >= 0.43.0)
-internal_hostnames: [ca]
+# beantwortet den Namen mit der internen Adresse. Name nur unter exposure
+# (ADR 0042, havora-core >= 0.120.0)
+internal_hostnames: []
+exposure:
+  # ACME für Geräte und Server im internen Netz, Seite „Zertifikat
+  # einrichten“ intern (die öffentliche liegt unter start.<domain>, Schalter
+  # pki.download, Erreichbarkeit nach proxy.start)
+  - id: ca
+    class: internal
+    hostnames: [ca]
+    label: {de: Eigene Zertifizierungsstelle (ACME), en: Own certificate authority (ACME)}
+    reason:
+      de: Zertifikate für Geräte und Server im internen Netz; nie öffentlich.
+      en: Certificates for devices and servers on the internal network; never public.
+    paths:
+      - {path: /acme/*, zone: internal, reason: {de: ACME für Geräte und Server, en: ACME for devices and servers}}
+      - {path: /zertifikat/*, zone: internal, reason: {de: Seite „Zertifikat einrichten“, en: '"Set up certificate" page'}}
 secrets:
   # Passwort des Schlüssels der Zwischen-CA (step-ca --password-file)
   - {name: pki_password, type: token}

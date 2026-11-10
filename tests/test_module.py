@@ -61,7 +61,9 @@ def env(directory, cfg):
                            keep_trailing_newline=True)
     e.filters["network"] = lambda text: str(__import__("ipaddress").ip_interface(text).network)
     e.globals.update(config=cfg, home="/srv/hv/pki", hostname=hostname_fn(cfg),
-                     secret=lambda name: f"geheim-{name}", exists=lambda pattern: False)
+                     secret=lambda name: f"geheim-{name}", exists=lambda pattern: False,
+                     # visibility() aus havora-core 0.109.0 (ADR 0042): ca ist immer intern
+                     visibility=lambda label: {"ca": "internal"}[label])
     return e
 
 
@@ -89,7 +91,11 @@ def test_contract():
 def test_internal_name_and_init_hook():
     """Entscheidungen 2026-11-03: ca nur intern, init beim ersten apply (hooks.apply)."""
     import os
-    assert META["internal_hostnames"] == ["ca"] and "ca" not in META.get("hostnames", [])
+    # Name nur unter exposure (ADR 0042), Klasse internal
+    assert META["internal_hostnames"] == [] and "ca" not in META.get("hostnames", [])
+    (ca,) = META["exposure"]
+    assert ca["id"] == "ca" and ca["class"] == "internal" and ca["hostnames"] == ["ca"] and not ca.get("ports")
+    assert ca["label"]["de"] and ca["reason"]["en"]
     hook = META["hooks"]["apply"]
     assert hook["run"] == "bin/init" and os.access(MODULE / hook["run"], os.X_OK)
     script = (MODULE / hook["run"]).read_text()

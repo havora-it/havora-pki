@@ -1,6 +1,6 @@
 # havora-pki
 
-Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) auf Basis von [step-ca](https://github.com/smallstep/certificates) (Apache-2.0): ACME-Server für havora-proxy und für Geräte im internen Netz. **Basismodul** (`tier: base`, Entscheidung 2026-11-02): immer installiert; das erste `havora apply` richtet die CA ein (`hooks.apply` ruft `havora-pki init`, havora-core ab 0.44.0, Entscheidung 2026-11-03). `ca.<domain>` ist eine interne Adresse (`internal_hostnames`): kein öffentlicher DNS-Record, intern löst unbound sie auf. **Pflicht bei lokaler Domain** (`domain.mode: local`, z. B. `firma.internal`), bei öffentlicher Domain Alternative zu Let's Encrypt (`certificates: pki`) bzw. Aussteller der Stufe 3 der Rückfallkette.
+Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) auf Basis von [step-ca](https://github.com/smallstep/certificates) (Apache-2.0): ACME-Server für havora-proxy und für Geräte im internen Netz. **Basismodul** (`tier: base`, Entscheidung 2026-11-02): immer installiert; das erste `havora apply` richtet die CA ein (`hooks.apply` ruft `havora-pki init`, havora-core ab 0.44.0, Entscheidung 2026-11-03). `ca.<domain>` ist eine interne Adresse (ab 0.8.0 als Dienst `pki.ca` der Klasse `internal` unter `exposure`, ADR 0042, havora-core ≥ 0.120.0; vorher `internal_hostnames`): kein öffentlicher DNS-Record, intern löst unbound sie auf, `havora exposure list` zeigt sie mit Begründung. **Pflicht bei lokaler Domain** (`domain.mode: local`, z. B. `firma.internal`), bei öffentlicher Domain Alternative zu Let's Encrypt (`certificates: pki`) bzw. Aussteller der Stufe 3 der Rückfallkette.
 
 ## Was das Modul einrichtet
 
@@ -9,7 +9,7 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 | Dienstnutzer | `hv-pki`, Dataset `<pool>/hv/pki` (`/srv/hv/pki`) |
 | Container | `havora-pki-step-ca` (Image `havora-pki/step-ca:0.30`), `Network=host`, nur `127.0.0.1:9000`, read-only, nur `NET_BIND_SERVICE` (Datei-Capability von step-ca) |
 | ACME | Provisioner `acme` (Server, 30 Tage; TLS-ALPN-01 über 443 ab 0.7.0, damit Port 80 zu bleiben kann, ADR 0042; HTTP-01 für havora-proxy vor 0.23.0) und `devices` (Geräte, 365 Tage, nur HTTP-01) |
-| Adresse | `ca.<domain>` über havora-proxy, **nur intern** (WireGuard, `access.internal_networks`), sonst 403 |
+| Adresse | `ca.<domain>` über havora-proxy, **nur intern** (WireGuard, `access.internal_networks`, Netze von `access.internal_interfaces`, der Server selbst; Baustein `havora-internal` von havora-proxy ≥ 0.24.0), sonst 403 |
 | Seite „Zertifikat einrichten“ | öffentlich als Abschnitt der Startseite `start.<domain>/#zertifikat` (ab 0.5.0, havora-proxy ≥ 0.17.0; `pki.download: public`, Standard bei öffentlicher Domain; `/zertifikat/` leitet dorthin) und `ca.<domain>/zertifikat/` intern; Abschnitt unten |
 | Status | `PKI Root` (CRIT bei Abweichung von `pki.root_fingerprint`, WARN ohne Eintrag: `havora-pki pin`), `PKI Zwischen-CA` (WARN 90, CRIT 30 Tage vor Ablauf), `PKI ACME`, `PKI Root-Schlüssel` |
 
