@@ -141,7 +141,9 @@ def test_ca_json():
     prov = {p["name"]: p for p in data["authority"]["provisioners"]}
     assert prov["acme"]["claims"]["defaultTLSCertDuration"] == "720h"
     assert prov["devices"]["claims"]["maxTLSCertDuration"] == "8760h"
-    assert all(p["challenges"] == ["http-01"] for p in prov.values())
+    # Server per TLS-ALPN-01 über 443 (ADR 0042, 6a), HTTP-01 für ältere havora-proxy
+    assert prov["acme"]["challenges"] == ["tls-alpn-01", "http-01"]
+    assert prov["devices"]["challenges"] == ["http-01"]
 
 
 def test_ca_json_lifetime_limits():

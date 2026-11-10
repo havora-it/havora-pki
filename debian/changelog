@@ -1,3 +1,13 @@
+havora-pki (0.7.0) unstable; urgency=medium
+
+  * Provisioner acme nimmt TLS-ALPN-01 an (zusätzlich zu HTTP-01): Caddy
+    von havora-proxy ab 0.23.0 holt seine Zertifikate über 443, Port 80
+    kann zu bleiben (ADR 0042, Abschnitt 6a). step-ca prüft über unbound
+    und die lokale Umleitung 443 → 10443 (nat_output). devices bleibt bei
+    HTTP-01.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 18:00:00 +0100
+
 havora-pki (0.6.0) unstable; urgency=medium
 
   * Fingerabdruck der Root ohne Handarbeit in die Antwortdatei (ADR 0027

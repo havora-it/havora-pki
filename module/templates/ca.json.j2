@@ -19,6 +19,10 @@
 {%- set ips = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7"] -%}
 {%- set server = hours(pki.server_lifetime, "server_lifetime", 397 * 24) -%}
 {%- set device = hours(pki.device_lifetime, "device_lifetime", 825 * 24) -%}
+{#- Provisioner acme (Caddy von havora-proxy): TLS-ALPN-01 über 443, damit
+    Port 80 zu bleiben kann (ADR 0042, 6a; havora-proxy ab 0.23.0); HTTP-01
+    bleibt für ältere havora-proxy. devices (Geräte im internen Netz)
+    unverändert nur HTTP-01 -#}
 {{ {
   "root": "/home/step/certs/root_ca.crt",
   "crt": "/home/step/certs/intermediate_ca.crt",
@@ -31,7 +35,7 @@
     "policy": {"x509": {"allow": {"dns": ns.dns, "ip": ips}, "allowWildcardNames": false}},
     "claims": {"disableRenewal": false},
     "provisioners": [
-      {"type": "ACME", "name": "acme", "challenges": ["http-01"],
+      {"type": "ACME", "name": "acme", "challenges": ["tls-alpn-01", "http-01"],
        "claims": {"minTLSCertDuration": "1h", "defaultTLSCertDuration": server, "maxTLSCertDuration": server}},
       {"type": "ACME", "name": "devices", "challenges": ["http-01"],
        "claims": {"minTLSCertDuration": "1h", "defaultTLSCertDuration": device, "maxTLSCertDuration": device}}

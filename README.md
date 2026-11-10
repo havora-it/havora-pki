@@ -8,7 +8,7 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 |---|---|
 | Dienstnutzer | `hv-pki`, Dataset `<pool>/hv/pki` (`/srv/hv/pki`) |
 | Container | `havora-pki-step-ca` (Image `havora-pki/step-ca:0.30`), `Network=host`, nur `127.0.0.1:9000`, read-only, nur `NET_BIND_SERVICE` (Datei-Capability von step-ca) |
-| ACME | Provisioner `acme` (Server, 30 Tage) und `devices` (Geräte, 365 Tage), nur HTTP-01 |
+| ACME | Provisioner `acme` (Server, 30 Tage; TLS-ALPN-01 über 443 ab 0.7.0, damit Port 80 zu bleiben kann, ADR 0042; HTTP-01 für havora-proxy vor 0.23.0) und `devices` (Geräte, 365 Tage, nur HTTP-01) |
 | Adresse | `ca.<domain>` über havora-proxy, **nur intern** (WireGuard, `access.internal_networks`), sonst 403 |
 | Seite „Zertifikat einrichten“ | öffentlich als Abschnitt der Startseite `start.<domain>/#zertifikat` (ab 0.5.0, havora-proxy ≥ 0.17.0; `pki.download: public`, Standard bei öffentlicher Domain; `/zertifikat/` leitet dorthin) und `ca.<domain>/zertifikat/` intern; Abschnitt unten |
 | Status | `PKI Root` (CRIT bei Abweichung von `pki.root_fingerprint`, WARN ohne Eintrag: `havora-pki pin`), `PKI Zwischen-CA` (WARN 90, CRIT 30 Tage vor Ablauf), `PKI ACME`, `PKI Root-Schlüssel` |

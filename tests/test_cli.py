@@ -690,7 +690,7 @@ def test_supplement_accepted_by_core(tmp_path):
     from havora.errors import HavoraError
     meta = yaml.safe_load((ROOT / "module" / "module.yaml").read_text())
     fragment = json.loads((ROOT / "module" / "schema.json").read_text())
-    module = types.SimpleNamespace(name="pki", meta=meta, fragment=fragment)
+    module = types.SimpleNamespace(name="pki", meta=meta, fragment=fragment, path=ROOT / "module")
     cli = load_cli()
     fp = "12" * 32
     (tmp_path / "answers.d").mkdir()
