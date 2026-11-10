@@ -6,8 +6,9 @@
 # access.internal_networks, der Server selbst), sonst 403. step-ca lauscht
 # auf 127.0.0.1:9000 mit einem Zertifikat der eigenen CA; Caddy prüft es mit
 # dem Zertifikatsspeicher des Servers (Root nach havora-pki init).
+# Erreichbarkeit: pki.ca, immer intern (ADR 0042).
 {{ hostname('ca') }} {
-	import havora-internal
+	import havora-{{ visibility('ca') }}
 {%- if download != "off" %}
 	# Seite „Zertifikat einrichten“ (havora-pki page) unter /zertifikat/,
 	# auch bei pki.download: public (Rückfall, wenn start.<domain> auf
