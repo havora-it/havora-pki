@@ -1,5 +1,6 @@
 # Eigene CA auf Basis von step-ca (ACME-Server). Network=host: step-ca
-# prüft HTTP-01 über die Namen der Domain (unbound des Servers) und die
+# prüft TLS-ALPN-01 (443) bzw. HTTP-01 über die Namen der Domain
+# (unbound des Servers) und die
 # Adresse des Servers, wie ein Client; mit pasta erreichte es dabei sich
 # selbst. Lauscht nur auf 127.0.0.1:9000; Geräte im internen Netz kommen
 # über havora-proxy (ca.<domain>, nur intern).
