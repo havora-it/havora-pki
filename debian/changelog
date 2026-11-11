@@ -4,7 +4,7 @@ havora-pki (0.9.0) unstable; urgency=medium
     (Variante b): havora-pki stellt für havora-proxy nur noch mit
     certificates: pki aus; mit letsencrypt kommen alle Namen von Let's
     Encrypt, keine Stufe 3 (vorläufig havora-pki) und kein havora-pki für
-    interne Namen auf Stufe 2 mehr (havora-core 0.128.0, havora-proxy
+    interne Namen auf Stufe 2 mehr (havora-core 0.130.0, havora-proxy
     0.25.0). Schema-Beschreibung, module.yaml, Kommentar der Site ca.<domain>
     und README angepasst; keine Änderung am Verhalten.
 
