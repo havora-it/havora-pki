@@ -6,7 +6,8 @@ havora-pki (0.9.0) unstable; urgency=medium
     einer eigenen CA im Modul. Nur Subject (O, CN), kein SAN, EKU Document
     Signing (1.3.6.1.5.5.7.3.36), keyUsage digitalSignature und
     nonRepudiation, Laufzeit 825 d (nie über die Zwischen-CA
-    hinaus), Schlüssel RSA 3072 (wahlweise rsa4096, p256). Ausgabe seal.key (0600), seal.crt,
+    hinaus), Schlüssel RSA 3072 (wahlweise rsa4096, p256). Ausgabe
+    seal.key (0600), seal.crt,
     chain.pem; idempotent, Erneuerung ab 60 d Restlaufzeit, neu nach
     renew-intermediate. stdout eine JSON-Zeile, Exit 0/1/2/3 (3: CA noch
     nicht eingerichtet). Nachweis in /var/lib/havora-pki/seals.json und
