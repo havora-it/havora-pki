@@ -11,8 +11,8 @@
 	import havora-{{ visibility('ca') }}
 {%- if download != "off" %}
 	# Seite „Zertifikat einrichten“ (havora-pki page) unter /zertifikat/,
-	# auch bei pki.download: public (Rückfall, wenn start.<domain> auf
-	# Stufe 3 kein Zertifikat von Let's Encrypt hat)
+	# auch bei pki.download: public (Rückfall, wenn start.<domain> noch
+	# kein Zertifikat von Let's Encrypt hat bzw. von außen nicht erreichbar ist)
 	# Die Wurzel leitet bei pki.download: public auf den Abschnitt der
 	# Startseite (havora-proxy >= 0.17.0), sonst auf die Seite hier
 {%- if download == "public" and not internal_only %}

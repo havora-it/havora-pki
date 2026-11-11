@@ -3,7 +3,9 @@
 # (certificates: pki) und für Geräte im internen Netz. Basismodul
 # (Entscheidung 2026-11-02): immer installiert und aktiv, havora-pki init
 # gehört zur Einrichtung. Pflicht bei lokaler Domain (domain.mode: local);
-# bei öffentlicher Domain Aussteller der Stufe 3 der Rückfallkette.
+# bei öffentlicher Domain nur mit certificates: pki Aussteller von
+# havora-proxy (mit letsencrypt ab havora-core 0.128.0 nie, auch keine
+# Stufe 3 der Rückfallkette mehr, ADR 0018 Variante b).
 #
 # Root-CA (15 Jahre): Schlüssel nur verschlüsselt mit dem
 # Wiederherstellungsschlüssel (ADR 0025) unter /srv/hv/pki/root, im Alltag
