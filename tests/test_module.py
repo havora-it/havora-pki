@@ -152,6 +152,20 @@ def test_ca_json():
     assert prov["devices"]["challenges"] == ["http-01"]
 
 
+def test_ca_json_no_seal_path():
+    """Siegel (issue-seal) laufen an step-ca vorbei: Richtlinie und Provisioner bleiben nur für TLS.
+
+    step-ca prüft den CN gegen die Richtlinie (ohne cn-Liste als DNS-Name),
+    ein CN wie „Muster GmbH Siegel“ ginge dort nicht durch; das bleibt so.
+    """
+    data = json.loads(render("ca.json.j2"))
+    policy = data["authority"]["policy"]["x509"]
+    assert set(policy["allow"]) == {"dns", "ip"} and "deny" not in policy
+    assert policy["allowWildcardNames"] is False
+    assert {p["type"] for p in data["authority"]["provisioners"]} == {"ACME"}
+    assert all("options" not in p for p in data["authority"]["provisioners"])
+
+
 def test_ca_json_lifetime_limits():
     data = json.loads(render("ca.json.j2", config(server_lifetime="48h", device_lifetime="825d")))
     prov = {p["name"]: p for p in data["authority"]["provisioners"]}

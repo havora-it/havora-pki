@@ -12,6 +12,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import types
@@ -82,6 +83,7 @@ def pki(tmp_path, monkeypatch):
     monkeypatch.setenv("HAVORA_GPO_DIR", str(tmp_path / "gpo.d"))
     monkeypatch.setenv("HAVORA_PKI_WWW", str(tmp_path / "www" / "pki"))
     monkeypatch.setenv("HAVORA_PKI_PAGE_SRC", str(ROOT / "module" / "page"))
+    monkeypatch.setenv("HAVORA_PKI_STATE", str(tmp_path / "pki-state"))
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "havora.yaml").write_text("schema_version: \"1.4\"\npki: {}\n")
     monkeypatch.setenv("HAVORA_CONFIG", str(tmp_path / "state" / "havora.yaml"))
@@ -701,3 +703,191 @@ def test_supplement_accepted_by_core(tmp_path):
     supplements.merge(cfg, {"pki": {"root_fingerprint": fp}}, {"pki": module})
     with pytest.raises(HavoraError):
         supplements.merge(cfg, {"pki": {"root_fingerprint": "34" * 32}}, {"pki": module})
+
+
+# --- Siegel (issue-seal) -----------------------------------------------------
+
+SEAL_CN = "Muster & Söhne GmbH Siegel/Verträge"
+
+
+def seal(pki, capsys, *extra, cn=SEAL_CN, out=None):
+    out = out or pki.tmp / "sign" / "seal"
+    rc = pki.main(["issue-seal", "--cn", cn, "--out", str(out), *extra])
+    captured = capsys.readouterr()
+    result = json.loads(captured.out.strip().splitlines()[-1]) if rc == 0 else None
+    return rc, result, captured.err, out
+
+
+def x509_text(path):
+    return subprocess.run(["openssl", "x509", "-noout", "-text", "-nameopt", "utf8", "-in", str(path)],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def test_issue_seal(pki, fake_recovery, capsys):
+    pki.main(["init"])
+    (pki.tmp / "sign").mkdir()
+    rc, result, err, out = seal(pki, capsys)
+    assert rc == 0, err
+    assert result["changed"] is True and result["cn"] == SEAL_CN
+    assert result["files"] == {"key": str(out / "seal.key"), "cert": str(out / "seal.crt"),
+                               "chain": str(out / "chain.pem")}
+    assert oct(out.stat().st_mode & 0o777) == "0o700"
+    assert oct((out / "seal.key").stat().st_mode & 0o777) == "0o600"
+    assert oct((out / "seal.crt").stat().st_mode & 0o777) == "0o644"
+    text = x509_text(out / "seal.crt")
+    # Nur Subject, kein SAN; EKU Document Signing, keyUsage für Signaturen, kein CA
+    assert "Subject Alternative Name" not in text
+    assert "CN=Muster & Söhne GmbH Siegel/Verträge" in text and "O=Muster & Söhne GmbH" in text
+    assert "1.3.6.1.5.5.7.3.36" in text or "Document Signing" in text
+    assert "Server Authentication" not in text
+    assert re.search(r"Key Usage: critical\n\s+Digital Signature, Non Repudiation\n", text)
+    assert "CA:FALSE" in text and "Public-Key: (3072 bit)" in text
+    import datetime
+    days = (pki.cert_info(out / "seal.crt")["not_after"] - datetime.datetime.now(datetime.timezone.utc)).days
+    assert 823 <= days <= 825
+    # Kette: Zwischen-CA, dann Root; OpenSSL prüft mit Name Constraints
+    chain = (out / "chain.pem").read_bytes()
+    assert chain == (pki.home / pki.INT_CRT).read_bytes() + (pki.home / pki.ROOT_CRT).read_bytes()
+    check = subprocess.run(["openssl", "verify", "-x509_strict", "-CAfile", str(pki.home / pki.ROOT_CRT),
+                            "-untrusted", str(out / "chain.pem"), str(out / "seal.crt")], capture_output=True,
+                           text=True)
+    assert check.returncode == 0, check.stderr
+    # Verzeichnis der Siegel
+    seals = json.loads((pki.tmp / "pki-state" / "seals.json").read_text())
+    assert seals[str(out)]["cn"] == SEAL_CN and seals[str(out)]["sha256"] == result["sha256"]
+    # Zweiter Aufruf: nichts geändert
+    before = (out / "seal.crt").read_bytes()
+    rc, result, err, out = seal(pki, capsys)
+    assert rc == 0 and result["changed"] is False
+    assert (out / "seal.crt").read_bytes() == before
+
+
+def test_issue_seal_pkcs12(pki, fake_recovery, capsys, tmp_path):
+    """Wie havora-sign: PKCS#12 aus seal.key, seal.crt und chain.pem."""
+    pki.main(["init"])
+    (pki.tmp / "sign").mkdir()
+    rc, result, err, out = seal(pki, capsys)
+    p12 = tmp_path / "cert.p12"
+    subprocess.run(["openssl", "pkcs12", "-export", "-inkey", str(out / "seal.key"), "-in", str(out / "seal.crt"),
+                    "-certfile", str(out / "chain.pem"), "-name", SEAL_CN, "-out", str(p12),
+                    "-passout", "pass:test"], check=True, capture_output=True)
+    certs = subprocess.run(["openssl", "pkcs12", "-in", str(p12), "-nokeys", "-passin", "pass:test"],
+                           check=True, capture_output=True).stdout
+    assert certs.count(b"BEGIN CERTIFICATE") == 3
+
+
+def test_issue_seal_renews(pki, fake_recovery, capsys):
+    pki.main(["init"])
+    (pki.tmp / "sign").mkdir()
+    rc, first, err, out = seal(pki, capsys, "--days", "30", "--renew-days", "10")
+    assert rc == 0, err
+    key = (out / "seal.key").read_bytes()
+    # 30 Tage Rest, Standard-Erneuerung 60 Tage vorher: neu, mit neuem Schlüssel
+    rc, result, err, out = seal(pki, capsys)
+    assert rc == 0 and result["changed"] is True and "läuft am" in result["reason"]
+    assert result["sha256"] != first["sha256"] and (out / "seal.key").read_bytes() != key
+    # Anderer Name: neu
+    rc, result, err, out = seal(pki, capsys, cn="Anderes Siegel")
+    assert rc == 0 and result["changed"] is True and result["reason"] == "anderer Name (CN)"
+    # --force
+    rc, result, err, out = seal(pki, capsys, "--force", cn="Anderes Siegel")
+    assert rc == 0 and result["changed"] is True
+
+
+def test_issue_seal_repairs(pki, fake_recovery, capsys):
+    pki.main(["init"])
+    (pki.tmp / "sign").mkdir()
+    rc, result, err, out = seal(pki, capsys)
+    other = subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"],
+                           capture_output=True, check=True).stdout
+    (out / "seal.key").write_bytes(other)
+    rc, result, err, out = seal(pki, capsys)
+    assert rc == 0 and result["changed"] is True and "Schlüssel passt nicht" in result["reason"]
+    (out / "chain.pem").unlink()
+    rc, result, err, out = seal(pki, capsys)
+    assert rc == 0 and result["changed"] is True and (out / "chain.pem").is_file()
+
+
+def test_issue_seal_after_renew_intermediate(pki, fake_recovery, capsys):
+    """Neue Zwischen-CA: das Siegel wird mit der neuen Kette neu ausgestellt."""
+    pki.main(["init"])
+    (pki.tmp / "sign").mkdir()
+    seal(pki, capsys)
+    fake_recovery["entered"] = [KEY_A]
+    assert pki.main(["renew-intermediate"]) == 0
+    capsys.readouterr()
+    rc, result, err, out = seal(pki, capsys)
+    assert rc == 0 and result["changed"] is True and result["reason"].startswith("ungültig")
+    assert (out / "chain.pem").read_bytes().startswith((pki.home / pki.INT_CRT).read_bytes())
+
+
+def test_issue_seal_key_type(pki, fake_recovery, capsys):
+    pki.main(["init"])
+    (pki.tmp / "sign").mkdir()
+    rc, result, err, out = seal(pki, capsys, "--key-type", "p256")
+    assert rc == 0 and "prime256v1" in x509_text(out / "seal.crt")
+
+
+def test_issue_seal_not_ready(pki, capsys):
+    rc, result, err, out = seal(pki, capsys)
+    assert rc == pki.EXIT_NOT_READY == 3 and "noch nicht eingerichtet" in err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("extra,cn,message", [
+    (["--days", "826"], SEAL_CN, "--days"),
+    (["--days", "30", "--renew-days", "30"], SEAL_CN, "--renew-days"),
+    ([], "", "--cn"),
+    ([], "x" * 65, "--cn"),
+    ([], "Siegel\nzwei", "--cn"),
+    (["--owner", "gibt-es-nicht"], SEAL_CN, "--owner"),
+])
+def test_issue_seal_rejects(pki, fake_recovery, capsys, extra, cn, message):
+    pki.main(["init"])
+    capsys.readouterr()
+    rc, result, err, out = seal(pki, capsys, *extra, cn=cn)
+    assert rc == 1 and message in err
+    assert not out.exists()
+
+
+def test_issue_seal_relative_out(pki, fake_recovery, capsys):
+    pki.main(["init"])
+    capsys.readouterr()
+    assert pki.main(["issue-seal", "--cn", "S", "--out", "relativ"]) == 1
+    assert "absolut" in capsys.readouterr().err
+
+
+def test_issue_seal_hostname_cn(pki, fake_recovery, capsys):
+    """Ein CN, der wie ein Hostname aussieht, unterliegt bei OpenSSL den Name Constraints."""
+    pki.main(["init"])
+    (pki.tmp / "sign").mkdir()
+    capsys.readouterr()
+    rc, result, err, out = seal(pki, capsys, cn="siegel.firma.internal")
+    assert rc == 0, err
+    rc, result, err, out = seal(pki, capsys, cn="siegel.example.com", out=pki.tmp / "sign" / "fremd")
+    assert rc == 1 and "Prüfen des Siegels" in err
+    assert not (pki.tmp / "sign" / "fremd" / "seal.crt").exists()
+
+
+def test_issue_seal_no_secret_in_argv(pki, fake_recovery, capsys, monkeypatch):
+    pki.main(["init"])
+    (pki.tmp / "sign").mkdir()
+    seen = []
+    real = subprocess.run
+
+    def spy(argv, *a, **kw):
+        seen.append(" ".join(map(str, argv)))
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(subprocess, "run", spy)
+    rc, result, err, out = seal(pki, capsys)
+    assert rc == 0 and "passwort-der-zwischen-ca" not in "\n".join(seen)
+    # Kein unverschlüsselter Schlüssel der Zwischen-CA bleibt liegen
+    assert not [p for p in pki.home.rglob("*") if p.name == "int.key"]
+
+
+def test_info_lists_seals(pki, fake_recovery, capsys):
+    pki.main(["init"])
+    (pki.tmp / "sign").mkdir()
+    seal(pki, capsys)
+    assert pki.main(["info"]) == 0
+    assert f"Siegel:      CN={SEAL_CN}" in capsys.readouterr().out

@@ -58,6 +58,7 @@ test ! -e /etc/systemd/system/multi-user.target.wants/havora-pki-trust.service
 test -x /usr/sbin/havora-pki
 test -f /usr/share/man/man8/havora-pki.8.gz
 havora-pki --help | grep -q renew-intermediate
+havora-pki --help | grep -q issue-seal
 # Ohne Einrichtung: trust tut nichts, Status meldet WARN
 HAVORA_PKI_HOME=/tmp/leer havora-pki trust | grep -q "noch nicht eingerichtet"
 HAVORA_HOME=/tmp/leer /usr/share/havora/modules/pki/bin/status | grep -q '^1 "PKI Zwischen-CA" - eigene CA noch nicht eingerichtet'
