@@ -116,7 +116,9 @@ files:
 # Kachel im Dashboard (start.<domain>/portal/, havora-proxy >= 0.17.0,
 # Modulvertrag portal ab havora-core 0.67.0): öffentlich der Abschnitt der
 # Startseite, intern die Seite unter ca.<domain> (nur im VPN bzw.
-# Firmennetz erreichbar); bei pki.download: off keine
+# Firmennetz erreichbar); bei pki.download: off keine. Standard off bei
+# Let's Encrypt, internal bei certificates: pki bzw. lokaler Domain
+# (Entscheidung Thorsten 2026-11-11)
 portal:
   - id: zertifikat
     section: apps
@@ -130,7 +132,7 @@ portal:
     when: >-
       config.domain.get("mode", "public") != "local"
       and config.get("certificates", "letsencrypt") != "pki"
-      and config.get("pki", {}).get("download", "public") == "public"
+      and config.get("pki", {}).get("download", "off") == "public"
   - id: zertifikat-intern
     section: apps
     title: {de: Zertifikat einrichten, en: Set up certificate}
@@ -144,7 +146,7 @@ portal:
     when: >-
       config.get("pki", {}).get("download",
         "internal" if config.domain.get("mode", "public") == "local" or config.get("certificates", "letsencrypt") == "pki"
-        else "public") == "internal"
+        else "off") == "internal"
       or (config.get("pki", {}).get("download", "internal") == "public"
           and (config.domain.get("mode", "public") == "local" or config.get("certificates", "letsencrypt") == "pki"))
 quadlets:
