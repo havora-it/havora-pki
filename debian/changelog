@@ -1,4 +1,4 @@
-havora-pki (0.9.0) unstable; urgency=medium
+havora-pki (0.10.0) unstable; urgency=medium
 
   * Neu: havora-pki issue-seal --cn NAME --out VERZEICHNIS [--owner NUTZER]
     (Entscheidung Thorsten 2026-11-11): Siegel-Zertifikat für

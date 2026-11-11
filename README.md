@@ -11,7 +11,7 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 | ACME | Provisioner `acme` (Server, 30 Tage; TLS-ALPN-01 über 443 ab 0.7.0, damit Port 80 zu bleiben kann, ADR 0042; HTTP-01 für havora-proxy vor 0.23.0) und `devices` (Geräte, 365 Tage, nur HTTP-01) |
 | Adresse | `ca.<domain>` über havora-proxy, **nur intern** (WireGuard, `access.internal_networks`, Netze von `access.internal_interfaces`, der Server selbst; Baustein `havora-internal` von havora-proxy ≥ 0.24.0), sonst 403 |
 | Seite „Zertifikat einrichten“ | öffentlich als Abschnitt der Startseite `start.<domain>/#zertifikat` (ab 0.5.0, havora-proxy ≥ 0.17.0; `pki.download: public`, Standard bei öffentlicher Domain; `/zertifikat/` leitet dorthin) und `ca.<domain>/zertifikat/` intern; Abschnitt unten |
-| Siegel | `havora-pki issue-seal`: Zertifikate für Dokumentsignaturen (EKU Document Signing) für Module wie havora-sign, ab 0.9.0; Abschnitt unten |
+| Siegel | `havora-pki issue-seal`: Zertifikate für Dokumentsignaturen (EKU Document Signing) für Module wie havora-sign, ab 0.10.0; Abschnitt unten |
 | Status | `PKI Root` (CRIT bei Abweichung von `pki.root_fingerprint`, WARN ohne Eintrag: `havora-pki pin`), `PKI Zwischen-CA` (WARN 90, CRIT 30 Tage vor Ablauf), `PKI ACME`, `PKI Root-Schlüssel` |
 
 ## Schlüssel und Laufzeiten
@@ -25,7 +25,7 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 
 Erzeugt wird im tmpfs; weder der Wiederherstellungsschlüssel noch das Passwort erscheinen in einer Befehlszeile.
 
-## Siegel für Dokumentsignaturen (ab 0.9.0)
+## Siegel für Dokumentsignaturen (ab 0.10.0)
 
 Entscheidung Thorsten 2026-11-11: Die CA des Servers stellt auch Siegel-Zertifikate für Dokumentsignaturen aus (PAdES-Siegel von havora-sign/Documenso). Module erzeugen keine eigene CA mehr.
 
