@@ -1,3 +1,23 @@
+havora-pki (0.9.0) unstable; urgency=medium
+
+  * Neu: havora-pki issue-seal --cn NAME --out VERZEICHNIS [--owner NUTZER]
+    (Entscheidung Thorsten 2026-11-11): Siegel-Zertifikat für
+    Dokumentsignaturen (PAdES, havora-sign) von der CA des Servers statt
+    einer eigenen CA im Modul. Nur Subject (O, CN), kein SAN, EKU Document
+    Signing (1.3.6.1.5.5.7.3.36), keyUsage digitalSignature und
+    nonRepudiation, 825 Tage (nie über die Zwischen-CA hinaus), Schlüssel
+    RSA 3072 (wahlweise rsa4096, p256). Ausgabe seal.key (0600), seal.crt,
+    chain.pem; idempotent, Erneuerung 60 Tage vor Ablauf, neu nach
+    renew-intermediate. stdout eine JSON-Zeile, Exit 0/1/2/3 (3: CA noch
+    nicht eingerichtet). Nachweis in /var/lib/havora-pki/seals.json und
+    havora-pki info.
+  * Signiert lokal mit dem Schlüssel der Zwischen-CA, an step-ca vorbei:
+    kein Provisioner, nichts über ACME anforderbar, die Richtlinie von
+    step-ca (allow dns/ip, CN-Prüfung) bleibt für TLS unverändert. Die Kette
+    samt Name Constraints prüft OpenSSL vor dem Schreiben.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 18:00:00 +0100
+
 havora-pki (0.8.0) unstable; urgency=medium
 
   * Erreichbarkeit nach ADR 0042: ca.<domain> als Dienst pki.ca (class

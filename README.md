@@ -11,6 +11,7 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 | ACME | Provisioner `acme` (Server, 30 Tage; TLS-ALPN-01 über 443 ab 0.7.0, damit Port 80 zu bleiben kann, ADR 0042; HTTP-01 für havora-proxy vor 0.23.0) und `devices` (Geräte, 365 Tage, nur HTTP-01) |
 | Adresse | `ca.<domain>` über havora-proxy, **nur intern** (WireGuard, `access.internal_networks`, Netze von `access.internal_interfaces`, der Server selbst; Baustein `havora-internal` von havora-proxy ≥ 0.24.0), sonst 403 |
 | Seite „Zertifikat einrichten“ | öffentlich als Abschnitt der Startseite `start.<domain>/#zertifikat` (ab 0.5.0, havora-proxy ≥ 0.17.0; `pki.download: public`, Standard bei öffentlicher Domain; `/zertifikat/` leitet dorthin) und `ca.<domain>/zertifikat/` intern; Abschnitt unten |
+| Siegel | `havora-pki issue-seal`: Zertifikate für Dokumentsignaturen (EKU Document Signing) für Module wie havora-sign, ab 0.9.0; Abschnitt unten |
 | Status | `PKI Root` (CRIT bei Abweichung von `pki.root_fingerprint`, WARN ohne Eintrag: `havora-pki pin`), `PKI Zwischen-CA` (WARN 90, CRIT 30 Tage vor Ablauf), `PKI ACME`, `PKI Root-Schlüssel` |
 
 ## Schlüssel und Laufzeiten
@@ -23,6 +24,32 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 | Geräte | 365 Tage (`pki.device_lifetime`, höchstens 825d wegen Apple) | beim Gerät |
 
 Erzeugt wird im tmpfs; weder der Wiederherstellungsschlüssel noch das Passwort erscheinen in einer Befehlszeile.
+
+## Siegel für Dokumentsignaturen (ab 0.9.0)
+
+Entscheidung Thorsten 2026-11-11: Die CA des Servers stellt auch Siegel-Zertifikate für Dokumentsignaturen aus (PAdES-Siegel von havora-sign/Documenso). Module erzeugen keine eigene CA mehr.
+
+```sh
+havora-pki issue-seal --cn "Muster GmbH Siegel" --out /srv/hv/sign/seal/pki --owner hv-sign
+```
+
+| | |
+|---|---|
+| Aufruf | als root (z. B. aus dem `bin/setup` eines Moduls), beliebig oft; Optionen `--days N` (Standard und höchstens 825), `--renew-days N` (Standard 60), `--key-type rsa3072\|rsa4096\|p256` (Standard `rsa3072`), `--owner NUTZER[:GRUPPE]` (Standard root), `--force` |
+| Zertifikat | Subject `O=<pki.organization>, CN=<--cn>` (1–64 Zeichen), **kein SAN**, EKU **Document Signing** (`1.3.6.1.5.5.7.3.36`, RFC 9336), keyUsage `digitalSignature, nonRepudiation` (kritisch), `CA:FALSE`, 825 Tage, nie über den Ablauf der Zwischen-CA hinaus (dann gekürzt mit WARNUNG) |
+| Ausgabe in `--out` | Verzeichnis 0700; `seal.key` (PEM PKCS#8, unverschlüsselt, 0600), `seal.crt` (0644), `chain.pem` (Zwischen-CA, dann Root; 0644); Eigentümer `--owner`. Dateien atomar ersetzt, Symlinks nicht verfolgt (havora.safefs) |
+| Idempotenz | Nichts geändert, solange `seal.crt` denselben CN hat, zum Schlüssel passt, EKU Document Signing trägt, gegen die heutige Zwischen-CA und Root prüft und mehr als `--renew-days` Tage gilt. Sonst neu, immer mit neuem Schlüssel (auch nach `renew-intermediate`) |
+| stdout | eine JSON-Zeile: `{"changed": true\|false, "cn", "not_after", "sha256", "files": {"key", "cert", "chain"}, "reason"}` (`reason` nur bei Neuausstellung) |
+| Exit | `0` gültig bzw. neu ausgestellt, `1` Fehler (Meldung auf stderr), `2` Aufruf falsch, `3` CA noch nicht eingerichtet (später erneut, z. B. beim nächsten Timer-Lauf) |
+| Nachweis | `/var/lib/havora-pki/seals.json` (je Ausgabeverzeichnis CN, Seriennummer, SHA-256, Ablauf), Syslog `havora-pki`, `havora-pki info` |
+
+Das Modul baut daraus selbst sein Format, z. B. PKCS#12 für Documenso: `openssl pkcs12 -export -inkey seal.key -in seal.crt -certfile chain.pem`. Wurde neu ausgestellt (`"changed": true`), muss es das PKCS#12 neu bauen und den Dienst neu starten.
+
+**Wie ausgestellt wird:** `havora-pki` signiert lokal mit dem Schlüssel der Zwischen-CA (Passwort `pki_password` per Pipe, Schlüssel nur im tmpfs) und prüft die Kette vor dem Schreiben mit `openssl verify -x509_strict` (Name Constraints). step-ca ist nicht beteiligt: kein Provisioner, nichts über ACME oder `/1.0/sign` anforderbar, die Richtlinie bleibt `allow: {dns, ip}`. Gründe: step-ca (0.30) prüft den Subject-CN gegen die Richtlinie (`validateCommonName`: ohne `cn`-Liste als DNS-Name), ein CN wie „Muster GmbH Siegel“ würde abgewiesen; eine `cn`-Liste in der Richtlinie gälte für alle Provisioner. Ein eigener Provisioner (JWK/X5C) bräuchte außerdem einen auf dem Server erzeugten Schlüssel in `ca.json`, den `havora apply` nicht rendern kann, und machte `/1.0/sign` für jeden lokalen Prozess mit Token nutzbar. Die Name Constraints der Zwischen-CA gelten nur für SANs; ohne SAN bleibt das Siegel davon unberührt. Ausnahme bei OpenSSL: Sieht der CN wie ein Hostname aus (`siegel.example.com`), wird er wie ein DNS-Name geprüft; außerhalb der Domains des Kunden bricht `issue-seal` deshalb mit Fehler ab.
+
+**Was Prüfprogramme zeigen:** Die Root ist eine private CA (ADR 0027, Abschnitt 10), kein Vertrauensdiensteanbieter. Adobe Acrobat, pdfsig, EU DSS & Co. melden deshalb „Aussteller nicht vertrauenswürdig“ bzw. „Identität unbekannt“; die Signatur selbst (Unversehrtheit des Dokuments seit dem Siegeln) ist gültig. Wer die Root importiert (Seite „Zertifikat einrichten“), sieht das Siegel als vertrauenswürdig. Das Siegel ist ein technischer Nachweis, kein fortgeschrittenes oder qualifiziertes Siegel nach eIDAS (dafür `kunden/qes-ueber-vda.md` in freehold-docs).
+
+**Bekannte Grenze:** Die Zwischen-CA trägt heute EKU `serverAuth, clientAuth` (ADR 0027, Abschnitt 4). Prüfprogramme mit EKU-Verkettung (Windows CryptoAPI, NSS) können das Siegel deshalb zusätzlich als „für diesen Zweck nicht gültig“ ablehnen. Abhilfe wäre eine eigene Siegel-Zwischen-CA (offene Entscheidung).
 
 ## Antwortdatei
 
@@ -54,6 +81,7 @@ havora-pki pin                    # bestehende Root nach Prüfung in die Antwort
 havora-pki page                   # Seite „Zertifikat einrichten“ neu schreiben (läuft sonst von selbst)
 havora-pki renew-intermediate     # fragt den Wiederherstellungsschlüssel ab (Ausdruck)
 havora-pki rewrap                 # nach rotate-key ohne Hook: alten Ausdruck eingeben
+havora-pki issue-seal --cn NAME --out DIR [--owner NUTZER]   # Siegel für Dokumentsignaturen (Abschnitt oben)
 ```
 
 `init` ist nicht interaktiv und ändert nichts, wenn die CA schon steht. `havora apply` ruft es über `hooks.apply` (`module/bin/init`), solange die Zwischen-CA fehlt; scheitert es (z. B. Tang nicht erreichbar), bricht `apply` am Ende ab und versucht es beim nächsten Mal erneut. Steht `pki.root_fingerprint` in der Antwortdatei, legt `init` keine neue Root an (Backup zurückspielen) und weist eine abweichende ab. Nach `havora recovery rotate-key` verschlüsselt der Hook `/usr/lib/havora/recovery-rotate.d/pki` den Root-Schlüssel neu.
