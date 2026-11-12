@@ -187,7 +187,8 @@ def public(**pki):
     (config(), "internal"),                              # lokale Domain
     (config(download="public"), "internal"),             # public geht lokal nicht
     (config(download="off"), "off"),
-    (public(), "public"),                                # öffentliche Domain: Standard public
+    (public(), "off"),                                   # Let's Encrypt: Standard off (2026-11-11)
+    (public(download="public"), "public"),
     (public(download="internal"), "internal"),
     (public(download="off"), "off"),
 ])
@@ -210,7 +211,7 @@ def test_download_mode(cfg, mode):
 
 
 def test_page_route():
-    start = render("proxy-start.caddy.j2", public())
+    start = render("proxy-start.caddy.j2", public(download="public"))
     assert "@havora_pki_page path /zertifikat /zertifikat/*" in start
     # Die Seite selbst ist ab 0.5.0 ein Abschnitt der Startseite (havora-proxy >= 0.17.0)
     for path in ("/zertifikat", "/zertifikat/", "/zertifikat/index.html"):
@@ -223,7 +224,7 @@ def test_page_route():
     csp = re.search(r'Content-Security-Policy "([^"]+)"', start).group(1)
     assert "default-src 'none'" in csp and "script-src 'self'" in csp and "frame-ancestors 'none'" in csp
     assert "http" not in csp
-    ca = render("proxy.caddy.j2", public())
+    ca = render("proxy.caddy.j2", public(download="public"))
     # step-ca bleibt Rückfall für alle anderen Pfade (ACME, /roots.pem)
     assert ca.index("handle @havora_pki_page") < ca.index("handle {")
     assert "import havora-internal" in ca and "ratelimit" not in ca

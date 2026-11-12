@@ -1,6 +1,8 @@
 # Von havora verwaltet (Modul pki) – nicht von Hand ändern.
 {%- set internal_only = config.domain.mode | default("public") == "local" or config.certificates | default("letsencrypt") == "pki" %}
-{%- set download = config.pki.download | default("internal" if internal_only else "public") %}
+{#- Standard: internal bei lokaler Domain bzw. certificates: pki, off bei Let's Encrypt
+    (Entscheidung Thorsten 2026-11-11: mit Let's Encrypt braucht kein Dienst die eigene CA) #}
+{%- set download = config.pki.download | default("internal" if internal_only else "off") %}
 {%- if download == "public" and not internal_only %}
 # „Zertifikat einrichten“ öffentlich als Abschnitt der Startseite
 # {{ hostname('start') }}/#zertifikat (pki.download: public, Zertifikat von
