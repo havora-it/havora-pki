@@ -2,13 +2,16 @@
 """havora-pki: eigene Zertifizierungsstelle des Servers (ADR 0027), als root.
 
   havora-pki init [--key-file DATEI|-]
-        Root-CA (15 Jahre) und Zwischen-CA (5 Jahre, Name Constraints auf die
-        Domains des Kunden) erzeugen, step-ca starten, Root in den
-        Zertifikatsspeicher des Servers. Der Root-Schlüssel liegt nur
+        Root-CA (15 Jahre), Zwischen-CA (5 Jahre, Name Constraints auf die
+        Domains des Kunden, EKU serverAuth/clientAuth) und Siegel-Zwischen-CA
+        (5 Jahre, nur EKU Document Signing) erzeugen, step-ca starten, Root in
+        den Zertifikatsspeicher des Servers. Der Root-Schlüssel liegt nur
         verschlüsselt mit dem Wiederherstellungsschlüssel (ADR 0025) unter
         /srv/hv/pki/root; der Schlüssel kommt wie bei havora recovery print
         über Clevis bzw. aus --key-file (Installer). Nicht interaktiv; ist die
-        CA schon eingerichtet, ändert init nichts. Den Fingerabdruck der neuen
+        CA schon eingerichtet, ändert init nichts außer der Siegel-Zwischen-CA:
+        Fehlt sie (Installation vor 0.10.0) oder ist sie fällig, legt init sie
+        an bzw. erneuert sie (wie renew-seal-ca). Den Fingerabdruck der neuen
         Root trägt init selbst in die Ergänzungsdatei answers.d/pki.yaml neben
         der Antwortdatei ein (pki.root_fingerprint, havora answers import).
   havora-pki pin [--yes]
@@ -32,18 +35,26 @@
   havora-pki trust
         Root in den Zertifikatsspeicher des Servers (update-ca-certificates)
         und Container neu starten, die ihn einbinden.
+  havora-pki renew-seal-ca [--key-file DATEI|-] [--force]
+        Siegel-Zwischen-CA anlegen bzw. erneuern, wenn sie fehlt, höchstens
+        825 Tage gilt, die Organisation sich geändert hat oder sie ungültig
+        ist (mit --force immer). Wiederherstellungsschlüssel wie bei init
+        über Clevis bzw. --key-file. Läuft täglich mit
+        havora-pki-seal-ca.timer; sonst nichts zu tun.
   havora-pki info
-        Root, Zwischen-CA, Laufzeiten und Name Constraints anzeigen.
+        Root, Zwischen-CA, Siegel-Zwischen-CA, Laufzeiten und Name
+        Constraints anzeigen.
   havora-pki issue-seal --cn NAME --out VERZEICHNIS [--owner NUTZER]
                         [--days N] [--renew-days N] [--key-type T] [--force]
         Siegel-Zertifikat für Dokumentsignaturen (PAdES, z. B. havora-sign):
         nur Subject (O, CN), kein SAN, EKU Document Signing, keyUsage
         digitalSignature und nonRepudiation, 825 Tage. Signiert lokal mit dem
-        Schlüssel der Zwischen-CA, an step-ca vorbei (kein ACME, kein
-        Provisioner). Schreibt seal.key, seal.crt und chain.pem; idempotent,
-        erneuert 60 Tage vor Ablauf. Ausgabe: eine JSON-Zeile; Exit 0 (gültig
-        bzw. neu ausgestellt), 1 Fehler, 2 Aufruf falsch, 3 CA noch nicht
-        eingerichtet.
+        Schlüssel der Siegel-Zwischen-CA, an step-ca vorbei (kein ACME, kein
+        Provisioner). Schreibt seal.key, seal.crt und chain.pem
+        (Siegel-Zwischen-CA und Root); idempotent, erneuert 60 Tage vor
+        Ablauf. Ausgabe: eine JSON-Zeile; Exit 0 (gültig bzw. neu
+        ausgestellt), 1 Fehler, 2 Aufruf falsch, 3 CA bzw.
+        Siegel-Zwischen-CA noch nicht eingerichtet.
   havora-pki page
         Seite „Zertifikat einrichten“ (Anleitungen je Gerät, Root als PEM,
         DER und Apple-Profil) nach /var/lib/havora-www/pki/zertifikat
@@ -111,6 +122,12 @@ INT_KEY = "ca/secrets/intermediate_ca_key"
 PASSWORD = "ca/secrets/password"
 ROOT_KEY = "root/root_ca_key.enc"
 ROOT_KID = "root/recovery-id"
+# Siegel-Zwischen-CA (Entscheidung Thorsten 2026-11-16, ADR 0027 Abschnitt
+# 10): von der Root signiert, nur EKU Document Signing. Gehört root (step-ca
+# kennt sie nicht); Schlüssel verschlüsselt mit dem Secret pki_password
+SEAL_CA_DIR = "seal"
+SEAL_CA_CRT = "seal/seal_ca.crt"
+SEAL_CA_KEY = "seal/seal_ca_key"
 # PBKDF2 für den Root-Schlüssel (PKCS#8, AES-256-CBC). Der
 # Wiederherstellungsschlüssel hat 256 Bit Zufall, die Iterationen bremsen
 # keinen Angreifer merklich; Standard von OpenSSL
@@ -131,6 +148,12 @@ SEAL_KEY_TYPES = {
     "p256": ["-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"],
 }
 SEAL_KEY, SEAL_CRT, SEAL_CHAIN = "seal.key", "seal.crt", "chain.pem"
+# Siegel-Zwischen-CA: erneuert wird automatisch (Clevis), sobald sie
+# höchstens so lange gilt wie ein Siegel: Siegel bekommen so immer die volle
+# Laufzeit, die Kette läuft nie vor dem Siegel ab
+SEAL_CA_RENEW_DAYS = SEAL_DAYS
+EKU_TLS = ("TLS Web Server Authentication", "TLS Web Client Authentication", "1.3.6.1.5.5.7.3.1",
+           "1.3.6.1.5.5.7.3.2")
 # Verzeichnis der ausgestellten Siegel (root): step-ca kennt sie nicht
 STATE = Path(os.environ.get("HAVORA_PKI_STATE", "/var/lib/havora-pki"))
 SEALS_FILE = "seals.json"
@@ -258,7 +281,41 @@ def extensions(conf):
             "subjectKeyIdentifier = hash\n"
             "authorityKeyIdentifier = keyid:always\n"
             "nameConstraints = critical,@nc\n"
+            # Siegel-Zwischen-CA: nur Dokumentsignaturen. Ohne serverAuth und
+            # clientAuth taugt ein mit ihr ausgestelltes Zertifikat nicht für
+            # TLS (Prüfprogramme verfolgen die EKU über die Kette); Siegel nur
+            # unter der Organisation (dirName O=…, RFC 5280 4.2.1.10)
+            "[seal_ca]\n"
+            "basicConstraints = critical,CA:TRUE,pathlen:0\n"
+            "keyUsage = critical,keyCertSign,cRLSign\n"
+            f"extendedKeyUsage = {EKU_DOCUMENT_SIGNING}\n"
+            "subjectKeyIdentifier = hash\n"
+            "authorityKeyIdentifier = keyid:always\n"
+            f"nameConstraints = critical,DER:{seal_name_constraints(subject_value(conf['organization']))}\n"
             "[nc]\n" + name_constraints(conf) + "\n")
+
+
+def der(tag, body):
+    """DER-Element: Tag, Länge (kurz bzw. lang), Inhalt."""
+    n = len(body)
+    if n < 0x80:
+        length = bytes([n])
+    else:
+        raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        length = bytes([0x80 | len(raw)]) + raw
+    return bytes([tag]) + length + body
+
+
+def seal_name_constraints(org):
+    """NameConstraints (DER, hex): erlaubt nur directoryName O=<org> als UTF8String.
+
+    Von Hand, weil OpenSSL dirName-Abschnitte der Konfiguration als ASCII
+    liest: ein Umlaut im Namen käme doppelt kodiert an und passte nie zum
+    Subject der Siegel (-utf8)."""
+    atv = der(0x30, der(0x06, bytes([0x55, 0x04, 0x0A])) + der(0x0C, org.encode()))
+    name = der(0x30, der(0x31, atv))
+    subtree = der(0x30, der(0xA4, name))         # GeneralSubtree { base directoryName [4] }
+    return der(0x30, der(0xA0, subtree)).hex()   # NameConstraints { permittedSubtrees [0] }
 
 
 def make_root(tmp, conf):
@@ -291,6 +348,25 @@ def make_intermediate(tmp, conf, root_key, root_crt, password):
          "-extensions", "intermediate", "-out", crt], what="Signieren der Zwischen-CA")
     encrypted = openssl_with_secret(["pkcs8", "-topk8", "-v2", "aes-256-cbc", "-in", key], password, "-passout",
                                     "Verschlüsseln des Schlüssels der Zwischen-CA")
+    return Path(crt).read_bytes(), encrypted
+
+
+def make_seal_ca(tmp, conf, root_key, root_crt, password, days):
+    """Siegel-Zwischen-CA: neuer Schlüssel (verschlüsselt mit dem Passwort von step-ca), signiert von der Root."""
+    key, csr, crt = f"{tmp}/seal_ca.key", f"{tmp}/seal_ca.csr", f"{tmp}/seal_ca.crt"
+    run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", key],
+        what="Schlüssel der Siegel-Zwischen-CA")
+    os.chmod(key, 0o600)
+    Path(f"{tmp}/ext.cnf").write_text(extensions(conf))
+    org = subject_value(conf["organization"])
+    run(["openssl", "req", "-new", "-utf8", "-key", key, "-subj", f"/O={org}/CN={org} Siegel-CA",
+         "-config", f"{tmp}/ext.cnf", "-out", csr], what="Zertifikatsanfrage der Siegel-Zwischen-CA")
+    run(["openssl", "x509", "-req", "-in", csr, "-CA", root_crt, "-CAkey", root_key,
+         "-set_serial", "0x" + os.urandom(16).hex(), "-sha256", "-days", str(days), "-extfile", f"{tmp}/ext.cnf",
+         "-extensions", "seal_ca", "-out", crt], what="Signieren der Siegel-Zwischen-CA")
+    verify_chain(root_crt, crt)
+    encrypted = openssl_with_secret(["pkcs8", "-topk8", "-v2", "aes-256-cbc", "-in", key], password, "-passout",
+                                    "Verschlüsseln des Schlüssels der Siegel-Zwischen-CA")
     return Path(crt).read_bytes(), encrypted
 
 
@@ -356,20 +432,25 @@ def subj_escape(text):
     return re.sub(r"([\\/+=])", r"\\\1", text)
 
 
-def seal_subject(conf, cn):
-    return f"/O={subj_escape(subject_value(conf['organization']))}/CN={subj_escape(cn)}"
+def seal_subject(org, cn):
+    """Subject des Siegels; O wie in der Siegel-Zwischen-CA (deren Name Constraint verlangt es)."""
+    return f"/O={subj_escape(org)}/CN={subj_escape(cn)}"
 
 
 def cert_text(pem, *args):
     return run(["openssl", "x509", "-noout", *args], data=pem, what="Lesen des Siegels").decode()
 
 
-def common_name_of(pem):
+def subject_field(pem, field):
     for line in cert_text(pem, "-subject", "-nameopt", "multiline,utf8,-esc_msb").splitlines():
         key, _, value = line.strip().partition(" = ")
-        if key.strip() == "commonName":
+        if key.strip() == field:
             return value.strip()
     return ""
+
+
+def common_name_of(pem):
+    return subject_field(pem, "commonName")
 
 
 def public_key(pem=None, key=None):
@@ -378,22 +459,118 @@ def public_key(pem=None, key=None):
     return run(["openssl", "x509", "-noout", "-pubkey"], data=pem, what="Lesen des Siegels")
 
 
-def verify_seal(root, intermediate, crt):
-    """Kette Siegel → Zwischen-CA → Root (OpenSSL, x509_strict, Name Constraints); Pfade."""
-    run(["openssl", "verify", "-x509_strict", "-CAfile", str(root), "-untrusted", str(intermediate), str(crt)],
-        what="Prüfen des Siegels gegen Zwischen-CA und Root")
+def verify_seal(root, seal_ca, crt):
+    """Kette Siegel → Siegel-Zwischen-CA → Root (OpenSSL, x509_strict, Name Constraints); Pfade."""
+    run(["openssl", "verify", "-x509_strict", "-CAfile", str(root), "-untrusted", str(seal_ca), str(crt)],
+        what="Prüfen des Siegels gegen Siegel-Zwischen-CA und Root")
+
+
+def seal_ca_problem(pem):
+    """Was der Siegel-Zwischen-CA fehlt bzw. zu viel ist (EKU, CA); None, wenn sie passt."""
+    eku = cert_text(pem, "-ext", "extendedKeyUsage")
+    if EKU_DOCUMENT_SIGNING not in eku and "Document Signing" not in eku:
+        return "ohne EKU Document Signing"
+    if any(name in eku for name in EKU_TLS):
+        return "mit EKU für TLS"
+    if "CA:TRUE" not in cert_text(pem, "-ext", "basicConstraints"):
+        return "keine CA"
+    return None
+
+
+def seal_ca_ready(home):
+    return safefs.stat(str(home / SEAL_CA_CRT)) is not None and safefs.stat(str(home / SEAL_CA_KEY)) is not None
 
 
 def seal_ca_files(home, conf, tmp):
-    """Root (geprüfter Fingerabdruck) und Zwischen-CA ins tmpfs kopieren; Kette prüfen."""
-    root, inter = f"{tmp}/root.crt", f"{tmp}/int.crt"
+    """Root (geprüfter Fingerabdruck) und Siegel-Zwischen-CA ins tmpfs kopieren; Kette und EKU prüfen."""
+    root, ca = f"{tmp}/root.crt", f"{tmp}/seal_ca.crt"
     write(root, trusted_root(home, conf), 0o600)
-    write(inter, safefs.read_bytes(str(home / INT_CRT)), 0o600)
-    verify_chain(root, inter)
-    return root, inter
+    pem = safefs.read_bytes(str(home / SEAL_CA_CRT))
+    write(ca, pem, 0o600)
+    verify_chain(root, ca)
+    problem = seal_ca_problem(pem)
+    if problem:
+        raise PkiError(f"Siegel-Zwischen-CA {problem}: havora-pki renew-seal-ca --force")
+    return root, ca
 
 
-def current_seal(out, cn, renew_days, root, inter, now):
+def seal_ca_reason(home, conf, now, password=None):
+    """Grund, die Siegel-Zwischen-CA anzulegen bzw. zu erneuern; None, wenn sie taugt.
+
+    Ohne password wird der Schlüssel nicht gegen das Zertifikat geprüft."""
+    if not seal_ca_ready(home):
+        return "fehlt"
+    crt = safefs.read_bytes(str(home / SEAL_CA_CRT))
+    tmp = ram_dir()
+    try:
+        root, ca = f"{tmp}/root.crt", f"{tmp}/seal_ca.crt"
+        write(root, trusted_root(home, conf), 0o600)
+        write(ca, crt, 0o600)
+        try:
+            verify_chain(root, ca)
+            problem = seal_ca_problem(crt)
+            if problem:
+                return f"ungültig ({problem})"
+            if password is not None:
+                pub = openssl_with_secret(["pkey", "-pubout"], password, "-passin",
+                                          "Lesen des Schlüssels der Siegel-Zwischen-CA",
+                                          data=safefs.read_bytes(str(home / SEAL_CA_KEY)))
+                if pub != public_key(pem=crt):
+                    return "Schlüssel passt nicht zum Zertifikat"
+        except PkiError as e:
+            return f"ungültig ({e})"
+    finally:
+        wipe(tmp)
+    if subject_field(crt, "organizationName") != subject_value(conf["organization"]):
+        return "andere Organisation (O)"
+    end = cert_info(crt)["not_after"]
+    if end - now <= datetime.timedelta(days=SEAL_CA_RENEW_DAYS):
+        return f"läuft am {end:%Y-%m-%d} ab"
+    return None
+
+
+def install_seal_ca(home, conf, tmp, root_key, root_crt, password):
+    """Siegel-Zwischen-CA erzeugen und nach <home>/seal schreiben (root, alte Zertifikate mit Zeitstempel)."""
+    crt, key = make_seal_ca(tmp, conf, root_key, root_crt, password, conf["intermediate_days"])
+    me = (os.geteuid(), os.getegid())
+    safefs.ensure_dir(str(home / SEAL_CA_DIR), 0o755, *me)
+    if safefs.stat(str(home / SEAL_CA_CRT)) is not None:
+        stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        write(home / f"{SEAL_CA_CRT}.{stamp}", safefs.read_bytes(str(home / SEAL_CA_CRT)), 0o644, me)
+    write(home / SEAL_CA_KEY, key, 0o600, me)
+    write(home / SEAL_CA_CRT, crt, 0o644, me)
+    return cert_info(crt)
+
+
+def ensure_seal_ca(home, conf, key_source, force=False):
+    """Siegel-Zwischen-CA anlegen bzw. erneuern, wenn nötig: (Grund, Info) bzw. (None, None).
+
+    key_source() liefert (Wiederherstellungsschlüssel, Kennung); aufgerufen
+    nur, wenn wirklich erneuert wird (Clevis bzw. --key-file)."""
+    password = safefs.read_text(str(home / PASSWORD)).strip()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    reason = "--force" if force else seal_ca_reason(home, conf, now, password)
+    if reason is None:
+        return None, None
+    stored_kid = safefs.read_text(str(home / ROOT_KID)).strip()
+    recovery_key, kid = key_source()
+    if kid != stored_kid:
+        raise PkiError(f"Root-Schlüssel ist mit dem Wiederherstellungsschlüssel {stored_kid} verschlüsselt, "
+                       f"heute gilt {kid}: erst havora-pki rewrap")
+    tmp = ram_dir()
+    try:
+        root_key = decrypt_root_key(home, recovery_key, f"{tmp}/root.key")
+        root_crt = f"{tmp}/root.crt"
+        write(root_crt, trusted_root(home, conf), 0o600)
+        info = install_seal_ca(home, conf, tmp, root_key, root_crt, password)
+    finally:
+        wipe(tmp)
+    log(f"Siegel-Zwischen-CA {'angelegt' if reason == 'fehlt' else 'erneuert'} ({reason}), gültig bis "
+        f"{info['not_after']:%Y-%m-%d}")
+    return reason, info
+
+
+def current_seal(out, cn, renew_days, root, ca, now):
     """Vorhandenes Siegel in out, wenn es noch taugt: dict; sonst (None, Grund)."""
     try:
         crt = safefs.read_bytes(str(out / SEAL_CRT))
@@ -414,7 +591,7 @@ def current_seal(out, cn, renew_days, root, inter, now):
             return None, "Schlüssel passt nicht zum Zertifikat"
         check = Path(root).parent / "check.crt"
         write(check, crt, 0o600)
-        verify_seal(root, inter, check)
+        verify_seal(root, ca, check)
     except PkiError as e:
         return None, f"ungültig ({e})"
     if info["not_after"] - now <= datetime.timedelta(days=renew_days):
@@ -422,21 +599,22 @@ def current_seal(out, cn, renew_days, root, inter, now):
     return info, None
 
 
-def issue_seal(tmp, conf, home, cn, key_type, days, root, inter, password):
-    """Schlüssel, CSR und Siegel im tmpfs; signiert mit der Zwischen-CA. (Schlüssel, Zertifikat) als PEM."""
+def issue_seal(tmp, home, cn, key_type, days, root, ca, password):
+    """Schlüssel, CSR und Siegel im tmpfs; signiert mit der Siegel-Zwischen-CA. (Schlüssel, Zertifikat) als PEM."""
     key, csr, crt, ext = (f"{tmp}/{n}" for n in ("seal.key", "seal.csr", "seal.crt", "seal.cnf"))
-    int_key = f"{tmp}/int.key"
-    write(int_key, safefs.read_bytes(str(home / INT_KEY)), 0o600)
+    ca_key = f"{tmp}/seal_ca.key"
+    write(ca_key, safefs.read_bytes(str(home / SEAL_CA_KEY)), 0o600)
+    org = subject_field(Path(ca).read_bytes(), "organizationName")
     run(["openssl", "genpkey", *SEAL_KEY_TYPES[key_type], "-out", key], what="Schlüssel des Siegels")
     os.chmod(key, 0o600)
     Path(ext).write_text(SEAL_EXTENSIONS)
-    run(["openssl", "req", "-new", "-utf8", "-key", key, "-subj", seal_subject(conf, cn), "-config", ext,
+    run(["openssl", "req", "-new", "-utf8", "-key", key, "-subj", seal_subject(org, cn), "-config", ext,
          "-out", csr], what="Zertifikatsanfrage des Siegels")
-    openssl_with_secret(["x509", "-req", "-in", csr, "-CA", inter, "-CAkey", int_key,
+    openssl_with_secret(["x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key,
                          "-set_serial", "0x" + os.urandom(16).hex(), "-sha256", "-days", str(days),
                          "-extfile", ext, "-extensions", "seal", "-out", crt],
                         password, "-passin", "Signieren des Siegels")
-    verify_seal(root, inter, crt)
+    verify_seal(root, ca, crt)
     return Path(key).read_bytes(), Path(crt).read_bytes()
 
 
@@ -469,6 +647,10 @@ def cmd_issue_seal(args, home=HOME):
         print("havora-pki issue-seal: CA noch nicht eingerichtet (havora-pki init bzw. havora apply)",
               file=sys.stderr)
         return EXIT_NOT_READY
+    if not seal_ca_ready(home):
+        print("havora-pki issue-seal: Siegel-Zwischen-CA noch nicht eingerichtet (havora apply bzw. "
+              "havora-pki renew-seal-ca)", file=sys.stderr)
+        return EXIT_NOT_READY
     conf = read_conf()
     cn = seal_cn(args.cn)
     out = Path(args.out)
@@ -493,25 +675,25 @@ def cmd_issue_seal(args, home=HOME):
         fcntl.flock(lock, fcntl.LOCK_EX)
         tmp = ram_dir()
         try:
-            root, inter = seal_ca_files(home, conf, tmp)
+            root, ca = seal_ca_files(home, conf, tmp)
             info, reason = (None, "--force") if args.force else current_seal(out, cn, args.renew_days, root,
-                                                                              inter, now)
+                                                                              ca, now)
             if info is not None:
                 info["cn"] = cn
                 print(json.dumps(seal_result(out, info, cn, False)))
                 return 0
-            int_end = cert_info(inter)["not_after"]
-            days = min(args.days, (int_end - now).days)
+            ca_end = cert_info(ca)["not_after"]
+            days = min(args.days, (ca_end - now).days)
             if days <= args.renew_days:
-                raise PkiError(f"Zwischen-CA läuft am {int_end:%Y-%m-%d} ab, zu kurz für ein Siegel: "
-                               "havora-pki renew-intermediate")
+                raise PkiError(f"Siegel-Zwischen-CA läuft am {ca_end:%Y-%m-%d} ab, zu kurz für ein Siegel: "
+                               "havora-pki renew-seal-ca")
             if days < args.days:
                 print(f"havora-pki issue-seal: WARNUNG: Laufzeit auf {days} Tage gekürzt (Ablauf der "
-                      f"Zwischen-CA {int_end:%Y-%m-%d}); erneuern mit havora-pki renew-intermediate",
+                      f"Siegel-Zwischen-CA {ca_end:%Y-%m-%d}); erneuern mit havora-pki renew-seal-ca",
                       file=sys.stderr)
             password = safefs.read_text(str(home / PASSWORD)).strip()
-            key_pem, crt_pem = issue_seal(tmp, conf, home, cn, args.key_type, days, root, inter, password)
-            chain = Path(inter).read_bytes() + Path(root).read_bytes()
+            key_pem, crt_pem = issue_seal(tmp, home, cn, args.key_type, days, root, ca, password)
+            chain = Path(ca).read_bytes() + Path(root).read_bytes()
             safefs.ensure_dir(str(out), 0o700, *uid_gid)
             write(out / SEAL_KEY, key_pem, 0o600, uid_gid)
             write(out / SEAL_CHAIN, chain, 0o644, uid_gid)
@@ -681,7 +863,14 @@ def cmd_init(args, home=HOME):
         if wanted and actual != wanted:
             raise PkiError(f"Root auf dem Server ({actual}) weicht von pki.root_fingerprint ({wanted}) ab; "
                            "nichts geändert")
-        print(f"havora-pki: CA schon eingerichtet ({home / ROOT_CRT}), nichts geändert")
+        # Siegel-Zwischen-CA (ab 0.10.0): fehlt sie (Upgrade) bzw. ist sie
+        # fällig, mit dem Wiederherstellungsschlüssel über Clevis anlegen
+        reason, seal_ca = ensure_seal_ca(home, conf, lambda: current_recovery_key(args.key_file))
+        if reason:
+            print(f"havora-pki: Siegel-Zwischen-CA {'angelegt' if reason == 'fehlt' else 'erneuert (' + reason + ')'}"
+                  f", gültig bis {seal_ca['not_after']:%Y-%m-%d}")
+        else:
+            print(f"havora-pki: CA schon eingerichtet ({home / ROOT_CRT}), nichts geändert")
         trust(home)
         refresh_page(home, conf)
         # Kein automatisches Eintragen einer schon vorhandenen Root (ADR 0027,
@@ -720,11 +909,14 @@ def cmd_init(args, home=HOME):
         write(TRUST_DIR / FINGERPRINT_FILE, (cert_info(root_pem)["fingerprint"] + "\n").encode(), 0o644)
         write(home / INT_KEY, int_key, 0o600, uid_gid)
         write(home / INT_CRT, int_crt, 0o644, uid_gid)
+        # Siegel-Zwischen-CA zuletzt: scheitert sie, holt das nächste init
+        # (Hook von apply) sie über Clevis nach
+        install_seal_ca(home, conf, tmp, root_key, root_crt, password)
     finally:
         wipe(tmp)
     info = cert_info(root_pem)
-    log(f"CA eingerichtet: Root {info['fingerprint'][:16]}…, Root-Schlüssel verschlüsselt mit "
-        f"Wiederherstellungsschlüssel {kid}")
+    log(f"CA eingerichtet: Root {info['fingerprint'][:16]}…, Zwischen-CA und Siegel-Zwischen-CA, Root-Schlüssel "
+        f"verschlüsselt mit Wiederherstellungsschlüssel {kid}")
     trust(home)
     start(restart=True)
     refresh_page(home, conf)
@@ -818,6 +1010,22 @@ def cmd_renew_intermediate(args, home=HOME):
     start(restart=True)
     print(f"havora-pki: neue Zwischen-CA, gültig bis {info['not_after']:%Y-%m-%d}; step-ca neu gestartet. "
           "Die Root bleibt, auf den Geräten ist nichts zu tun.")
+    return 0
+
+
+def cmd_renew_seal_ca(args, home=HOME):
+    """Siegel-Zwischen-CA anlegen bzw. erneuern, wenn fällig (havora-pki-seal-ca.timer) bzw. mit --force."""
+    conf = read_conf()
+    if not initialized(home):
+        print("havora-pki: CA noch nicht eingerichtet (havora-pki init), nichts zu tun")
+        return 0
+    reason, info = ensure_seal_ca(home, conf, lambda: current_recovery_key(args.key_file), force=args.force)
+    if reason is None:
+        end = cert_info(safefs.read_bytes(str(home / SEAL_CA_CRT)))["not_after"]
+        print(f"havora-pki: Siegel-Zwischen-CA gültig bis {end:%Y-%m-%d}, nichts zu tun")
+        return 0
+    print(f"havora-pki: Siegel-Zwischen-CA {'angelegt' if reason == 'fehlt' else 'erneuert'} ({reason}), gültig "
+          f"bis {info['not_after']:%Y-%m-%d}. Siegel stellt havora-pki issue-seal beim nächsten Aufruf neu aus.")
     return 0
 
 
@@ -986,6 +1194,12 @@ def cmd_export(args, home=HOME):
     return 0
 
 
+def utf8_escapes(text):
+    """\\C3\\B6 (Ausgabe von OpenSSL für dirName) zurück in UTF-8."""
+    return re.sub(r"(?:\\[0-9A-F]{2})+", lambda m: bytes.fromhex(m.group(0).replace("\\", "")).decode(
+        "utf-8", errors="replace"), text)
+
+
 def cmd_info(args, home=HOME):
     if not (home / ROOT_CRT).exists():
         print("CA noch nicht eingerichtet (havora-pki init)")
@@ -996,6 +1210,15 @@ def cmd_info(args, home=HOME):
     print(f"Zwischen-CA: {inter['subject']}\n  gültig bis  {inter['not_after']:%Y-%m-%d}")
     nc = run(["openssl", "x509", "-noout", "-ext", "nameConstraints", "-in", str(home / INT_CRT)]).decode()
     print("  " + "\n  ".join(line.strip() for line in nc.splitlines()[1:] if line.strip()))
+    if (home / SEAL_CA_CRT).exists():
+        seal_ca = cert_info(home / SEAL_CA_CRT)
+        print(f"Siegel-Zwischen-CA: {seal_ca['subject']}\n  gültig bis  {seal_ca['not_after']:%Y-%m-%d}")
+        for name in ("extendedKeyUsage", "nameConstraints"):
+            ext = run(["openssl", "x509", "-noout", "-nameopt", "utf8", "-ext", name, "-in",
+                       str(home / SEAL_CA_CRT)]).decode()
+            print("  " + "\n  ".join(utf8_escapes(line.strip()) for line in ext.splitlines()[1:] if line.strip()))
+    else:
+        print("Siegel-Zwischen-CA: fehlt (havora apply bzw. havora-pki renew-seal-ca)")
     if (home / ROOT_KID).exists():
         print(f"Root-Schlüssel verschlüsselt mit Wiederherstellungsschlüssel {(home / ROOT_KID).read_text().strip()}")
     try:
@@ -1206,6 +1429,9 @@ def main(argv):
                                       "sonst über Clevis")
     p = sub.add_parser("renew-intermediate")
     p.add_argument("--code-file", help="Wiederherstellungsschlüssel aus Datei bzw. - für stdin; sonst Eingabe")
+    p = sub.add_parser("renew-seal-ca", help="Siegel-Zwischen-CA anlegen bzw. erneuern, wenn fällig")
+    p.add_argument("--key-file", help="Wiederherstellungsschlüssel aus Datei bzw. - für stdin; sonst über Clevis")
+    p.add_argument("--force", action="store_true", help="erneuern, auch wenn sie noch taugt")
     p = sub.add_parser("rewrap")
     p.add_argument("--code-file", help="alter Wiederherstellungsschlüssel aus Datei bzw. -")
     p.add_argument("--key-file", help="heutiger Wiederherstellungsschlüssel aus Datei; sonst über Clevis")
@@ -1232,7 +1458,8 @@ def main(argv):
     if os.geteuid() != 0 and args.command not in ("export", "info"):
         print(f"havora-pki {args.command} braucht root-Rechte", file=sys.stderr)
         return 1
-    commands = {"init": cmd_init, "renew-intermediate": cmd_renew_intermediate, "rewrap": cmd_rewrap,
+    commands = {"init": cmd_init, "renew-intermediate": cmd_renew_intermediate,
+                "renew-seal-ca": cmd_renew_seal_ca, "rewrap": cmd_rewrap,
                 "export": cmd_export, "info": cmd_info, "pin": cmd_pin,
                 "trust": cmd_trust, "page": cmd_page, "issue-seal": cmd_issue_seal}
     try:
