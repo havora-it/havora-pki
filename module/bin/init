@@ -1,9 +1,11 @@
 #!/bin/sh
 # Hook von havora apply (module.yaml: hooks.apply, havora-core >= 0.44.0):
-# richtet die CA beim ersten apply ein, solange die Zwischen-CA fehlt.
+# richtet die CA beim ersten apply ein, solange die Zwischen-CA fehlt, und
+# legt die Siegel-Zwischen-CA an, solange sie fehlt (Upgrade auf 0.10.0).
 # Wiederherstellungsschlüssel über Clevis bzw. die Schlüsseldatei des
 # Datasets wie bei havora recovery print. Idempotent (havora-pki init
-# ändert eine eingerichtete CA nicht).
+# ändert eine eingerichtete CA nicht, außer der fehlenden bzw. fälligen
+# Siegel-Zwischen-CA).
 set -eu
 /usr/sbin/havora-pki init
 # havora-pki-trust.service (enable) hat apply vorher ohne Root gestartet,

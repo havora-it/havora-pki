@@ -1,0 +1,14 @@
+[Unit]
+Description=Havora: Siegel-Zwischen-CA der eigenen CA erneuern, wenn fällig
+Documentation=man:havora-pki(8)
+# CA liegt in rpool/hv (nach dem Entsperren); Wiederherstellungsschlüssel
+# über Clevis (Tang im Netz)
+After=havora-unlock.service local-fs.target havora-data-unlocked.target network-online.target
+Wants=network-online.target
+ConditionPathExists=/srv/hv/pki/ca/certs/intermediate_ca.crt
+
+[Service]
+Type=oneshot
+# Erneuert nur, wenn sie fehlt, höchstens 825 Tage gilt, die Organisation
+# sich geändert hat oder sie ungültig ist; sonst nichts zu tun
+ExecStart=/usr/sbin/havora-pki renew-seal-ca

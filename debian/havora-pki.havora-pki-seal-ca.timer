@@ -1,0 +1,11 @@
+[Unit]
+Description=Havora: Siegel-Zwischen-CA täglich prüfen und bei Bedarf erneuern
+Documentation=man:havora-pki(8)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

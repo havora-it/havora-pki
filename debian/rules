@@ -5,3 +5,4 @@
 # Unit aktiviert havora apply (module.yaml: enable), nicht das Paket
 override_dh_installsystemd:
 	dh_installsystemd --name=havora-pki-trust --no-enable --no-start --no-stop-on-upgrade
+	dh_installsystemd --name=havora-pki-seal-ca --no-enable --no-start --no-stop-on-upgrade

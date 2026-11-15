@@ -102,8 +102,22 @@ def test_internal_name_and_init_hook():
     assert "/usr/sbin/havora-pki init" in script
     # Unit aus enable, die apply vor dem Hook ohne Root erfolglos gestartet hat
     assert "systemctl start havora-pki-trust.service" in script
-    # gleiche Bedingung wie der Hinweis: nur solange die Zwischen-CA fehlt
-    assert hook["when"] == META["notices"][0]["when"] == "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
+    # Bedingung wie der Hinweis (Zwischen-CA fehlt), dazu: Siegel-Zwischen-CA
+    # fehlt (Upgrade auf 0.10.0, Entscheidung Thorsten 2026-11-16)
+    assert META["notices"][0]["when"] == "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
+    assert hook["when"] == META["notices"][0]["when"] + " or not exists(home ~ '/seal/seal_ca.crt')"
+
+
+def test_seal_ca_timer():
+    """Siegel-Zwischen-CA: täglicher Timer, aktiviert von apply (enable), nicht vom Paket."""
+    assert "havora-pki-seal-ca.timer" in META["enable"]
+    service = (ROOT / "debian" / "havora-pki.havora-pki-seal-ca.service").read_text()
+    timer = (ROOT / "debian" / "havora-pki.havora-pki-seal-ca.timer").read_text()
+    assert "ExecStart=/usr/sbin/havora-pki renew-seal-ca\n" in service and "Type=oneshot" in service
+    assert "ConditionPathExists=/srv/hv/pki/ca/certs/intermediate_ca.crt" in service
+    assert "OnCalendar=daily" in timer and "Persistent=true" in timer
+    rules = (ROOT / "debian" / "rules").read_text()
+    assert "--name=havora-pki-seal-ca --no-enable --no-start" in rules
 
 
 def test_schema_valid_and_defaults():
