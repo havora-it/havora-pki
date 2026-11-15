@@ -5,9 +5,12 @@
 {%- set realm = (config.identity | default({})).realm | default("ad." ~ primary) -%}
 {%- if not realm.lower().endswith("." ~ primary) -%}{%- set ns.domains = ns.domains + [realm.lower()] -%}{%- endif -%}
 {#- Seite „Zertifikat einrichten“: öffentlich nur mit Zertifikaten von Let's
-    Encrypt (öffentliche Domain, nicht certificates: pki) -#}
+    Encrypt (öffentliche Domain, nicht certificates: pki). Standard: internal
+    bei lokaler Domain bzw. certificates: pki, off bei Let's Encrypt
+    (Entscheidung Thorsten 2026-11-11: kein Dienst nutzt dann die eigene CA;
+    wer Geräte-ACME nutzt, setzt pki.download selbst) -#}
 {%- set internal_only = config.domain.mode | default("public") == "local" or config.certificates | default("letsencrypt") == "pki" -%}
-{%- set download = pki.download | default("internal" if internal_only else "public") -%}
+{%- set download = pki.download | default("internal" if internal_only else "off") -%}
 {%- if download == "public" and internal_only %}{% set download = "internal" %}{% endif -%}
 {%- for d in pki.domains if d not in ns.domains -%}{%- set ns.domains = ns.domains + [d] -%}{%- endfor -%}
 {{ {

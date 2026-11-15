@@ -19,6 +19,24 @@ havora-pki (0.10.0) unstable; urgency=medium
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 18:00:00 +0100
 
+havora-pki (0.9.0) unstable; urgency=medium
+
+  * Texte nach ADR 0018, Nachtrag 2026-11-10 abends / 2026-11-11
+    (Variante b): havora-pki stellt für havora-proxy nur noch mit
+    certificates: pki aus; mit letsencrypt kommen alle Namen von Let's
+    Encrypt, keine Stufe 3 (vorläufig havora-pki) und kein havora-pki für
+    interne Namen auf Stufe 2 mehr (havora-core 0.130.0, havora-proxy
+    0.25.0). Schema-Beschreibung, module.yaml, Kommentar der Site ca.<domain>
+    und README angepasst.
+  * pki.download: Standard bei certificates: letsencrypt off statt public
+    (Entscheidung Thorsten 2026-11-11): keine Seite „Zertifikat
+    einrichten“, keine Kachel und kein Abschnitt der Startseite, da kein
+    Dienst die eigene CA nutzt. Wer Geräte über ca.<domain>/acme/devices/
+    versorgt, setzt pki.download: internal bzw. public. Bei
+    certificates: pki bzw. lokaler Domain bleibt internal.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 12:00:00 +0100
+
 havora-pki (0.8.0) unstable; urgency=medium
 
   * Erreichbarkeit nach ADR 0042: ca.<domain> als Dienst pki.ca (class
