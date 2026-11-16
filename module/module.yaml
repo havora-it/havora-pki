@@ -16,7 +16,7 @@
 # (root). Eingerichtet wird mit havora-pki init.
 name: pki
 package: havora-pki
-tier: base
+tier: required
 user: hv-pki
 datasets:
   # Home: Root-Schlüssel (verschlüsselt), step-ca (Zertifikate, Datenbank),
