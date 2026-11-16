@@ -1,3 +1,40 @@
+havora-pki (0.10.0) unstable; urgency=medium
+
+  * Neu: havora-pki issue-seal --cn NAME --out VERZEICHNIS [--owner NUTZER]
+    (Entscheidung Thorsten 2026-11-11): Siegel-Zertifikat für
+    Dokumentsignaturen (PAdES, havora-sign) von der CA des Servers statt
+    einer eigenen CA im Modul. Nur Subject (O, CN), kein SAN, EKU Document
+    Signing (1.3.6.1.5.5.7.3.36), keyUsage digitalSignature und
+    nonRepudiation, Laufzeit 825 d, Schlüssel RSA 3072 (wahlweise
+    rsa4096, p256). Ausgabe seal.key (0600), seal.crt, chain.pem;
+    idempotent, Erneuerung ab 60 d Restlaufzeit. stdout eine JSON-Zeile,
+    Exit 0/1/2/3 (3: CA noch nicht eingerichtet). Nachweis in
+    /var/lib/havora-pki/seals.json und havora-pki info.
+  * Siegel-Zwischen-CA (Entscheidung Thorsten 2026-11-16, ADR 0027
+    Abschnitt 10): issue-seal signiert mit einer eigenen, von der Root
+    signierten Zwischen-CA nur für Dokumentsignaturen (EKU Document
+    Signing, kein serverAuth/clientAuth, pathlen 0, Name Constraint
+    dirName O=Organisation), nicht mit der Zwischen-CA von step-ca.
+    chain.pem enthält Siegel-Zwischen-CA und Root. Ablage
+    /srv/hv/pki/seal (root), Schlüssel verschlüsselt mit pki_password.
+  * init legt sie mit an (Wiederherstellungsschlüssel über Clevis wie die
+    Root). Bestehende Server: der apply-Hook ruft init, solange
+    seal/seal_ca.crt fehlt, und init holt sie nach (Migration,
+    idempotent).
+  * Neu: havora-pki renew-seal-ca [--key-file] [--force] und
+    havora-pki-seal-ca.timer (täglich, aktiviert von apply): erneuert ab
+    825 d Restlaufzeit, bei neuer Organisation oder unpassender Kette,
+    EKU bzw. Schlüssel; Siegel folgen beim nächsten issue-seal.
+  * Status „PKI Siegel-CA“: WARN, solange sie fehlt, die Erneuerung eine
+    Woche lang scheitert oder die Organisation nicht passt; CRIT mit EKU
+    für TLS bzw. ohne Document Signing und 30 d vor Ablauf. info zeigt
+    sie mit EKU und Name Constraints.
+  * An step-ca vorbei: kein Provisioner, nichts über ACME anforderbar, die
+    Richtlinie von step-ca (allow dns/ip, CN-Prüfung) bleibt für TLS
+    unverändert. OpenSSL prüft die Kette vor dem Schreiben.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 15 Nov 2026 22:00:00 +0100
+
 havora-pki (0.9.0) unstable; urgency=medium
 
   * Texte nach ADR 0018, Nachtrag 2026-11-10 abends / 2026-11-11

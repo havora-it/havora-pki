@@ -1,4 +1,4 @@
-.TH HAVORA-PKI 8 "2026-11-08" "havora-pki 0.6.0" "Havora Workspace"
+.TH HAVORA-PKI 8 "2026-11-15" "havora-pki 0.10.0" "Havora Workspace"
 .SH NAME
 havora-pki \- eigene Zertifizierungsstelle (step-ca) auf Havora-Servern
 .SH SYNOPSIS
@@ -9,6 +9,11 @@ havora-pki \- eigene Zertifizierungsstelle (step-ca) auf Havora-Servern
 .B havora-pki renew-intermediate
 .RB [ \-\-code\-file
 .IR DATEI | \- ]
+.br
+.B havora-pki renew-seal-ca
+.RB [ \-\-key\-file
+.IR DATEI | \- ]
+.RB [ \-\-force ]
 .br
 .B havora-pki rewrap
 .RB [ \-\-code\-file
@@ -31,6 +36,21 @@ havora-pki \- eigene Zertifizierungsstelle (step-ca) auf Havora-Servern
 .B havora-pki info
 .br
 .B havora-pki page
+.br
+.B havora-pki issue-seal
+.B \-\-cn
+.I NAME
+.B \-\-out
+.I VERZEICHNIS
+.RB [ \-\-owner
+.IR NUTZER [: GRUPPE ]]
+.RB [ \-\-days
+.IR N ]
+.RB [ \-\-renew\-days
+.IR N ]
+.RB [ \-\-key\-type
+.BR rsa3072 | rsa4096 | p256 ]
+.RB [ \-\-force ]
 .SH BESCHREIBUNG
 Das Modul
 .B pki
@@ -47,17 +67,28 @@ Wiederherstellungsschlüssel des Servers (ADR 0025) unter
 gebraucht. Die Zwischen-CA gilt 5 Jahre, trägt Name Constraints auf die
 Domains des Kunden und interne Adressen und liegt verschlüsselt mit dem
 Secret pki_password bei step-ca.
+.PP
+Daneben signiert die Root eine Siegel-Zwischen-CA (5 Jahre, ab 0.10.0) nur
+für Dokumentsignaturen: EKU Document Signing (1.3.6.1.5.5.7.3.36), kein
+serverAuth/clientAuth, pathlen 0, Name Constraint directoryName O=<Organisation>.
+Sie gehört root (/srv/hv/pki/seal), step-ca kennt sie nicht; ihr Schlüssel
+ist mit pki_password verschlüsselt. Mit ihr signiert
+.BR issue-seal .
 .SH BEFEHLE
 .TP
 .B init
-Erzeugt Root- und Zwischen-CA im tmpfs, verschlüsselt den Root-Schlüssel
+Erzeugt Root-, Zwischen- und Siegel-Zwischen-CA im tmpfs, verschlüsselt den Root-Schlüssel
 mit dem Wiederherstellungsschlüssel (über Clevis wie
 .BR "havora recovery print" ,
 bzw. aus
 .BR \-\-key\-file ,
 z. B. im Installer), trägt die Root in den Zertifikatsspeicher des Servers
 ein und startet step-ca. Nicht interaktiv; ist die CA schon eingerichtet,
-ändert init nichts. Voraussetzung: havora apply mit aktivem Modul pki.
+ändert init nichts außer der Siegel-Zwischen-CA: Fehlt sie (CA aus einer
+Version vor 0.10.0) oder ist sie fällig, legt init sie wie
+.B renew-seal-ca
+an. havora apply ruft init deshalb auch nach dem Upgrade einmal auf.
+Voraussetzung: havora apply mit aktivem Modul pki.
 Den Fingerabdruck der neuen Root trägt init selbst als Ergänzungsdatei
 /var/lib/havora/answers.d/pki.yaml neben der Antwortdatei ein
 (pki.root_fingerprint, über
@@ -84,6 +115,21 @@ Neue Zwischen-CA (neuer Schlüssel), signiert mit der Root. Fragt den
 Wiederherstellungsschlüssel vom Ausdruck ab (wie havora unlock
 \-\-recovery). Die Root bleibt; auf den Geräten ist nichts zu tun.
 .TP
+.B renew-seal-ca
+Legt die Siegel-Zwischen-CA an bzw. erneuert sie (neuer Schlüssel, von der
+Root signiert), wenn sie fehlt, höchstens 825 Tage gilt (so lange wie ein
+Siegel), die Organisation in /etc/havora/pki.json eine andere ist oder sie
+nicht passt (Kette, EKU, Schlüssel); mit
+.B \-\-force
+immer. Den Wiederherstellungsschlüssel holt es nur dann, über Clevis wie
+.B init
+bzw. aus
+.BR \-\-key\-file .
+Läuft täglich als havora-pki-seal-ca.timer (aktiviert von havora apply).
+Danach stellt
+.B issue-seal
+die Siegel beim nächsten Aufruf neu aus.
+.TP
 .B rewrap
 Verschlüsselt den Root-Schlüssel nach einem Wechsel des
 Wiederherstellungsschlüssels neu. Läuft als Hook von havora recovery
@@ -108,7 +154,7 @@ hält sie aktuell (verwaltete GPOs).
 Läuft beim Start als havora-pki-trust.service.
 .TP
 .B info
-Root, Zwischen-CA, Laufzeiten und Name Constraints.
+Root, Zwischen-CA, Siegel-Zwischen-CA, Laufzeiten, EKU und Name Constraints.
 .TP
 .B page
 Seite \(BqZertifikat einrichten\(lq (Anleitungen je Gerät, Root als PEM, DER
@@ -120,11 +166,46 @@ havora-proxy liefert sie unter https://start.<domain>/zertifikat/
 (public) und https://ca.<domain>/zertifikat/ aus. Läuft nach
 .B init
 und in havora-pki-trust.service (Start, geänderte /etc/havora/pki.json).
+.TP
+.B issue-seal
+Siegel-Zertifikat für Dokumentsignaturen (PAdES), z. B. für havora-sign.
+Subject O (wie in der Siegel-Zwischen-CA, aus pki.organization) und CN
+(\fB\-\-cn\fR, 1 bis 64 Zeichen),
+kein SAN, EKU Document Signing (1.3.6.1.5.5.7.3.36), keyUsage
+digitalSignature und nonRepudiation (kritisch), CA:FALSE, Standard 825 Tage
+(höchstens 825, nie über den Ablauf der Siegel-Zwischen-CA hinaus). Der Schlüssel
+(Standard RSA 3072) entsteht im tmpfs; signiert wird lokal mit dem Schlüssel
+der Siegel-Zwischen-CA, an step-ca vorbei (kein ACME, kein Provisioner, die
+Richtlinie von step-ca bleibt für TLS unverändert). Vor dem Schreiben prüft
+OpenSSL die Kette samt Name Constraints.
+.IP
+Schreibt nach
+.I VERZEICHNIS
+(0700, Eigentümer \fB\-\-owner\fR, sonst root):
+.B seal.key
+(PEM, PKCS#8, unverschlüsselt, 0600),
+.B seal.crt
+(0644) und
+.B chain.pem
+(Siegel-Zwischen-CA, dann Root; 0644). Idempotent: Ein gültiges Siegel mit
+demselben CN, passendem Schlüssel und Kette zur heutigen Siegel-Zwischen-CA
+bleibt, solange mehr als \fB\-\-renew\-days\fR (Standard 60) Tage übrig
+sind; sonst neu mit neuem Schlüssel (auch nach renew-seal-ca;
+renew-intermediate berührt Siegel nicht).
+.IP
+Ausgabe auf stdout: eine JSON-Zeile mit changed, cn, not_after, sha256,
+files (key, cert, chain), bei Neuausstellung reason. Exit 0: Siegel gültig
+bzw. neu ausgestellt; 1: Fehler; 2: Aufruf falsch; 3: CA bzw.
+Siegel-Zwischen-CA noch nicht eingerichtet (später erneut versuchen). Ausgestellte Siegel stehen in
+/var/lib/havora-pki/seals.json und in
+.BR info .
 .SH DATEIEN
 /etc/havora/pki.json (Angaben aus der Antwortdatei),
 /srv/hv/pki/ca (step-ca), /srv/hv/pki/root (Root-Schlüssel, verschlüsselt),
+/srv/hv/pki/seal (Siegel-Zwischen-CA, root),
 /var/lib/havora-www/pki/zertifikat (Seite zum Herunterladen),
-/etc/havora/pki/download.json.
+/etc/havora/pki/download.json,
+/var/lib/havora-pki/seals.json (ausgestellte Siegel).
 .SH SIEHE AUCH
 .BR havora (8),
 .BR havora-proxy (8)

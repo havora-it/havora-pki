@@ -9,6 +9,11 @@ nach status.env; steht er nur in einer Ergänzungsdatei (answers.d, z. B. von
 init während apply eingetragen), gilt er schon vor dem nächsten apply.
 PKI Zwischen-CA: Ablauf (WARN 90, CRIT 30 Tage vorher; erneuern mit
 havora-pki renew-intermediate), WARN, solange havora-pki init fehlt.
+PKI Siegel-CA: Siegel-Zwischen-CA für havora-pki issue-seal (ab 0.10.0).
+WARN, solange sie fehlt bzw. die automatische Erneuerung (ab 825 Tagen
+Restlaufzeit, havora-pki-seal-ca.timer) seit einer Woche nicht gelungen ist
+oder die Organisation nicht mehr passt; CRIT mit EKU für TLS bzw. ohne
+Document Signing und 30 Tage vor Ablauf.
 PKI ACME: Verzeichnis von step-ca über 127.0.0.1:9000, Zertifikat gegen die
 eigene Root geprüft.
 PKI Root-Schlüssel: verschlüsselt mit dem heutigen Wiederherstellungs-
@@ -22,6 +27,7 @@ Standard /var/lib/havora/havora.yaml); für Tests HAVORA_PKI_KEY_ID
 import datetime
 import json
 import os
+import re
 import ssl
 import subprocess
 import urllib.request
@@ -32,6 +38,12 @@ HOME = Path(os.environ.get("HAVORA_HOME") or "/srv/hv/pki")
 WARN_DAYS, CRIT_DAYS = 90, 30
 UNLOCK_CONF = "/etc/havora/unlock.conf"
 ANSWERS = Path(os.environ.get("HAVORA_CONFIG") or "/var/lib/havora/havora.yaml")
+PKI_CONF = Path(os.environ.get("HAVORA_PKI_CONF") or "/etc/havora/pki.json")
+# Siegel-Zwischen-CA: automatisch erneuert ab 825 Tagen Restlaufzeit
+# (Laufzeit eines Siegels); WARN, wenn das eine Woche lang nicht gelang
+SEAL_CA_RENEW_DAYS = 825
+SEAL_CA_GRACE_DAYS = 7
+EKU_DOCUMENT_SIGNING = "1.3.6.1.5.5.7.3.36"
 
 
 def line(state, name, text, metric="-"):
@@ -116,6 +128,53 @@ def intermediate():
         f"days={days};{WARN_DAYS};{CRIT_DAYS}"
 
 
+def x509(path, *args):
+    return subprocess.run(["openssl", "x509", "-noout", *args, "-in", str(path)],
+                          capture_output=True, text=True, timeout=10, check=True).stdout
+
+
+def organization(path):
+    for raw in x509(path, "-subject", "-nameopt", "multiline,utf8,-esc_msb").splitlines():
+        key, _, value = raw.strip().partition(" = ")
+        if key.strip() == "organizationName":
+            return value.strip()
+    return ""
+
+
+def wanted_organization():
+    """Organisation wie havora-pki sie in Subjects schreibt (subject_value), "" ohne pki.json."""
+    try:
+        text = json.loads(PKI_CONF.read_text()).get("organization", "")
+    except (OSError, ValueError):
+        return ""
+    return re.sub(r"[/\\+=,\x00-\x1f]", " ", text).strip()[:60] or "Havora"
+
+
+def seal_ca():
+    if not (HOME / "ca/certs/intermediate_ca.crt").exists():
+        return None
+    crt = HOME / "seal/seal_ca.crt"
+    if not crt.exists():
+        return WARN, ("Siegel-Zwischen-CA fehlt (Siegel für Dokumentsignaturen, havora-pki issue-seal): "
+                      "havora apply bzw. havora-pki renew-seal-ca"), "-"
+    eku = x509(crt, "-ext", "extendedKeyUsage")
+    if "TLS Web" in eku or (EKU_DOCUMENT_SIGNING not in eku and "Document Signing" not in eku):
+        return CRIT, "Siegel-Zwischen-CA mit falscher EKU (nur Document Signing erlaubt): havora-pki renew-seal-ca --force", "-"
+    end = not_after(crt)
+    days = int((end - now()).total_seconds() // 86400)
+    metric = f"days={days};{SEAL_CA_RENEW_DAYS - SEAL_CA_GRACE_DAYS};{CRIT_DAYS}"
+    if days < CRIT_DAYS:
+        return CRIT, f"läuft am {end:%Y-%m-%d} ab ({days} Tage): havora-pki renew-seal-ca", metric
+    if days < SEAL_CA_RENEW_DAYS - SEAL_CA_GRACE_DAYS:
+        return WARN, (f"gültig bis {end:%Y-%m-%d} ({days} Tage), automatische Erneuerung gelingt nicht "
+                      "(journalctl -u havora-pki-seal-ca): havora-pki renew-seal-ca"), metric
+    wanted = wanted_organization()
+    if wanted and organization(crt) != wanted:
+        return WARN, (f"Organisation geändert ({organization(crt)} → {wanted}), Erneuerung steht an: "
+                      "havora-pki renew-seal-ca"), metric
+    return OK, f"gültig bis {end:%Y-%m-%d} ({days} Tage), nur Document Signing", metric
+
+
 def acme():
     root = HOME / "ca/certs/root_ca.crt"
     if not root.exists():
@@ -179,6 +238,7 @@ def check(name, fn):
 def main():
     check("PKI Root", root)
     check("PKI Zwischen-CA", intermediate)
+    check("PKI Siegel-CA", seal_ca)
     check("PKI ACME", acme)
     check("PKI Root-Schlüssel", root_key)
 

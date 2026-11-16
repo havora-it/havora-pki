@@ -11,7 +11,9 @@
 # Wiederherstellungsschlüssel (ADR 0025) unter /srv/hv/pki/root, im Alltag
 # nicht nutzbar. Zwischen-CA (5 Jahre) mit Name Constraints auf die Domains
 # des Kunden und interne Adressen; ihr Schlüssel liegt verschlüsselt mit dem
-# Secret pki_password bei step-ca. Eingerichtet wird mit havora-pki init.
+# Secret pki_password bei step-ca. Siegel-Zwischen-CA (5 Jahre, nur EKU
+# Document Signing) für havora-pki issue-seal unter /srv/hv/pki/seal
+# (root). Eingerichtet wird mit havora-pki init.
 name: pki
 package: havora-pki
 tier: base
@@ -57,8 +59,10 @@ checks:
     path: pki/root_fingerprint
     when: "config.pki.root_fingerprint is defined"
 status_checks:
-  # Root wie in der Antwortdatei, Zwischen-CA (Ablauf), ACME erreichbar,
-  # Root-Schlüssel mit dem heutigen Wiederherstellungsschlüssel verschlüsselt
+  # Root wie in der Antwortdatei, Zwischen-CA (Ablauf), Siegel-Zwischen-CA
+  # (vorhanden, nur Document Signing, automatische Erneuerung), ACME
+  # erreichbar, Root-Schlüssel mit dem heutigen Wiederherstellungsschlüssel
+  # verschlüsselt
   - run: bin/status
 notices:
   - when: "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
@@ -73,11 +77,15 @@ notices:
       public geht nur mit Zertifikaten von Let's Encrypt: Seite „Zertifikat
       einrichten“ nur intern unter ca.<domain>/zertifikat/ (wie internal)
 # havora-pki init automatisch beim ersten apply (Entscheidung Thorsten
-# 2026-11-03), solange die Zwischen-CA fehlt
+# 2026-11-03), solange die Zwischen-CA fehlt; ebenso, solange die
+# Siegel-Zwischen-CA fehlt (ab 0.10.0, Entscheidung Thorsten 2026-11-16):
+# Bestehende Server holen sie beim ersten apply nach dem Upgrade nach
+# (Wiederherstellungsschlüssel über Clevis). Die Erneuerung übernimmt
+# havora-pki-seal-ca.timer
 hooks:
   apply:
     run: bin/init
-    when: "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
+    when: "not exists(home ~ '/ca/certs/intermediate_ca.crt') or not exists(home ~ '/seal/seal_ca.crt')"
 files:
   # Angaben für havora-pki init (Name, Domains, Laufzeiten), ohne Secrets
   - template: pki.json.j2
@@ -155,3 +163,5 @@ enable:
   # Root (nach havora-pki init) beim Start in den Zertifikatsspeicher, dazu
   # die Seite „Zertifikat einrichten“ (havora-pki page)
   - havora-pki-trust.service
+  # Siegel-Zwischen-CA täglich prüfen, bei Bedarf erneuern (Clevis)
+  - havora-pki-seal-ca.timer

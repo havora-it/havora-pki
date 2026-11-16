@@ -93,3 +93,48 @@ def test_root_key(tmp_path):
     assert status(tmp_path, HAVORA_PKI_KEY_ID="AAAA-BBBB")["PKI Root-Schlüssel"].startswith("0 ")
     line = status(tmp_path, HAVORA_PKI_KEY_ID="CCCC-DDDD")["PKI Root-Schlüssel"]
     assert line.startswith("1 ") and "havora-pki rewrap" in line
+
+
+def seal_ca(home, days, eku="1.3.6.1.5.5.7.3.36", org="Muster GmbH"):
+    d = home / "seal"
+    d.mkdir(exist_ok=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-keyout", "/dev/null", "-subj", f"/O={org}/CN={org} Siegel-CA", "-days", str(days),
+                    "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0", "-addext", f"extendedKeyUsage={eku}",
+                    "-out", str(d / "seal_ca.crt")], check=True, capture_output=True)
+
+
+def test_seal_ca(tmp_path):
+    import json
+    certs(tmp_path, 1826)
+    conf = tmp_path / "pki.json"
+    conf.write_text(json.dumps({"organization": "Muster GmbH"}))
+    env = {"HAVORA_PKI_CONF": str(conf)}
+    line = status(tmp_path, **env)["PKI Siegel-CA"]
+    assert line.startswith('1 "PKI Siegel-CA" - Siegel-Zwischen-CA fehlt') and "havora apply" in line
+    seal_ca(tmp_path, 1826)
+    line = status(tmp_path, **env)["PKI Siegel-CA"]
+    assert line.startswith("0 ") and "nur Document Signing" in line and "days=" in line
+    # fällig seit 825 Tagen, nach einer Woche ohne Erneuerung WARN
+    seal_ca(tmp_path, 820)
+    assert status(tmp_path, **env)["PKI Siegel-CA"].startswith("0 ")
+    seal_ca(tmp_path, 800)
+    line = status(tmp_path, **env)["PKI Siegel-CA"]
+    assert line.startswith("1 ") and "automatische Erneuerung" in line and "havora-pki-seal-ca" in line
+    seal_ca(tmp_path, 20)
+    assert status(tmp_path, **env)["PKI Siegel-CA"].startswith("2 ")
+    # falsche EKU: CRIT
+    seal_ca(tmp_path, 1826, eku="serverAuth,clientAuth")
+    line = status(tmp_path, **env)["PKI Siegel-CA"]
+    assert line.startswith("2 ") and "falscher EKU" in line
+    seal_ca(tmp_path, 1826, eku="1.3.6.1.5.5.7.3.36,serverAuth")
+    assert status(tmp_path, **env)["PKI Siegel-CA"].startswith("2 ")
+    # Organisation geändert: WARN, bis der Timer erneuert
+    conf.write_text(json.dumps({"organization": "Neue Firma/GmbH"}))
+    seal_ca(tmp_path, 1826)
+    line = status(tmp_path, **env)["PKI Siegel-CA"]
+    assert line.startswith("1 ") and "Neue Firma GmbH" in line
+
+
+def test_seal_ca_not_initialized(tmp_path):
+    assert "PKI Siegel-CA" not in status(tmp_path)

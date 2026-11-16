@@ -102,8 +102,22 @@ def test_internal_name_and_init_hook():
     assert "/usr/sbin/havora-pki init" in script
     # Unit aus enable, die apply vor dem Hook ohne Root erfolglos gestartet hat
     assert "systemctl start havora-pki-trust.service" in script
-    # gleiche Bedingung wie der Hinweis: nur solange die Zwischen-CA fehlt
-    assert hook["when"] == META["notices"][0]["when"] == "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
+    # Bedingung wie der Hinweis (Zwischen-CA fehlt), dazu: Siegel-Zwischen-CA
+    # fehlt (Upgrade auf 0.10.0, Entscheidung Thorsten 2026-11-16)
+    assert META["notices"][0]["when"] == "not exists(home ~ '/ca/certs/intermediate_ca.crt')"
+    assert hook["when"] == META["notices"][0]["when"] + " or not exists(home ~ '/seal/seal_ca.crt')"
+
+
+def test_seal_ca_timer():
+    """Siegel-Zwischen-CA: täglicher Timer, aktiviert von apply (enable), nicht vom Paket."""
+    assert "havora-pki-seal-ca.timer" in META["enable"]
+    service = (ROOT / "debian" / "havora-pki.havora-pki-seal-ca.service").read_text()
+    timer = (ROOT / "debian" / "havora-pki.havora-pki-seal-ca.timer").read_text()
+    assert "ExecStart=/usr/sbin/havora-pki renew-seal-ca\n" in service and "Type=oneshot" in service
+    assert "ConditionPathExists=/srv/hv/pki/ca/certs/intermediate_ca.crt" in service
+    assert "OnCalendar=daily" in timer and "Persistent=true" in timer
+    rules = (ROOT / "debian" / "rules").read_text()
+    assert "--name=havora-pki-seal-ca --no-enable --no-start" in rules
 
 
 def test_schema_valid_and_defaults():
@@ -150,6 +164,20 @@ def test_ca_json():
     # Server per TLS-ALPN-01 über 443 (ADR 0042, 6a), HTTP-01 für ältere havora-proxy
     assert prov["acme"]["challenges"] == ["tls-alpn-01", "http-01"]
     assert prov["devices"]["challenges"] == ["http-01"]
+
+
+def test_ca_json_no_seal_path():
+    """Siegel (issue-seal) laufen an step-ca vorbei: Richtlinie und Provisioner bleiben nur für TLS.
+
+    step-ca prüft den CN gegen die Richtlinie (ohne cn-Liste als DNS-Name),
+    ein CN wie „Muster GmbH Siegel“ ginge dort nicht durch; das bleibt so.
+    """
+    data = json.loads(render("ca.json.j2"))
+    policy = data["authority"]["policy"]["x509"]
+    assert set(policy["allow"]) == {"dns", "ip"} and "deny" not in policy
+    assert policy["allowWildcardNames"] is False
+    assert {p["type"] for p in data["authority"]["provisioners"]} == {"ACME"}
+    assert all("options" not in p for p in data["authority"]["provisioners"])
 
 
 def test_ca_json_lifetime_limits():
