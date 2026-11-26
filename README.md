@@ -18,7 +18,7 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 
 | | Laufzeit | Schlüssel |
 |---|---|---|
-| Root-CA | 15 Jahre | `/srv/hv/pki/root/root_ca_key.enc`, PKCS#8 verschlüsselt mit dem **Wiederherstellungsschlüssel** (ADR 0025); im Alltag nicht nutzbar |
+| Root-CA | 15 Jahre | `/srv/hv/pki/root/root_ca_key.enc`, PKCS#8 verschlüsselt mit dem **Wiederherstellungsschlüssel** (ADR 0025); im Alltag nicht nutzbar. Im Modus hypervisor (ADR 0043, kein ZFS): `/srv/hv/pki/root/root_ca_key` ohne eigene Verschlüsselung (root, 0600), geschützt durch die Verschlüsselung der Datenplatte (Host bzw. LUKS, ADR 0005 Nachtrag 2026-11-25) |
 | Zwischen-CA | 5 Jahre, `pathlen:0`, Name Constraints (Domains des Kunden, Loopback, RFC 1918, ULA; dieselben auch in der Root) | `/srv/hv/pki/ca/secrets/intermediate_ca_key`, verschlüsselt mit dem Secret `pki_password` |
 | Siegel-Zwischen-CA | 5 Jahre, `pathlen:0`, nur EKU Document Signing, Name Constraint `dirName O=<Organisation>`; automatisch erneuert ab 825 Tagen Restlaufzeit | `/srv/hv/pki/seal/seal_ca_key` (root), verschlüsselt mit dem Secret `pki_password` |
 | Siegel | 825 Tage (`issue-seal`) | im Ausgabeverzeichnis des Moduls |

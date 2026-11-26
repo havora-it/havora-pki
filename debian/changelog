@@ -1,3 +1,20 @@
+havora-pki (0.12.0) unstable; urgency=medium
+
+  * Modus hypervisor (ADR 0043) ohne ZFS (Entscheidung Thorsten 2026-11-26):
+    havora-pki init brauchte den Wiederherstellungsschlüssel des Datasets
+    und scheiterte mit „Befehl fehlt: zfs“, step-ca startete nicht. Mit
+    storage.mode: hypervisor liegt der Root-Schlüssel jetzt ohne eigene
+    Verschlüsselung (root, 0600) unter /srv/hv/pki/root/root_ca_key; ihn
+    schützt die eine Verschlüsselungsschicht der Datenplatte (Host bzw.
+    LUKS, ADR 0005 Nachtrag 2026-11-25), die Wiederherstellung läuft über
+    deren Ausdruck bzw. das Backup des Hosts. renew-intermediate und
+    renew-seal-ca brauchen dort keinen Ausdruck bzw. kein Clevis, rewrap hat
+    nichts zu tun, info und Status „PKI Root-Schlüssel“ nennen den Schutz.
+    Vor jeder Nutzung wird geprüft, dass der Root-Schlüssel zur vertrauten
+    Root passt (hv-pki besitzt das Home). Unter ZFS bleibt alles wie bisher.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 26 Nov 2026 10:00:00 +0100
+
 havora-pki (0.11.0) unstable; urgency=medium
 
   * module.yaml: tier required (Grundsystem, ADR 0045) statt base.

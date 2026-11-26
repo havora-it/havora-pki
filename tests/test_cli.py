@@ -282,6 +282,78 @@ def test_rewrap_manual(pki, fake_recovery):
     assert pki.main(["rewrap"]) == 0            # schon aktuell
 
 
+
+@pytest.fixture
+def hypervisor(pki, monkeypatch):
+    """Modus hypervisor (ADR 0043): kein havora.recovery (kein ZFS); jeder Zugriff wäre ein Fehler."""
+    answers = pki.tmp / "state" / "havora.yaml"
+    answers.write_text("schema_version: \"1.4\"\nstorage: {mode: hypervisor}\npki: {}\n")
+
+    def no_recovery():
+        raise AssertionError("Wiederherstellungsschlüssel im Modus hypervisor abgefragt")
+    monkeypatch.setattr(pki, "recovery_module", no_recovery)
+    return pki
+
+
+def test_init_hypervisor(hypervisor, capsys):
+    """Ohne ZFS: Root-Schlüssel ohne eigene Verschlüsselung (Datenplatte), step-ca startet."""
+    pki = hypervisor
+    assert pki.main(["init"]) == 0
+    home = pki.home
+    plain = home / pki.ROOT_KEY_PLAIN
+    assert plain.is_file() and not (home / pki.ROOT_KEY).exists() and not (home / pki.ROOT_KID).exists()
+    assert oct(plain.stat().st_mode & 0o777) == "0o600"
+    assert oct((home / "root").stat().st_mode & 0o777) == "0o700"
+    assert b"BEGIN PRIVATE KEY" in plain.read_bytes()
+    pub = subprocess.run(["openssl", "pkey", "-pubout"], input=plain.read_bytes(), capture_output=True,
+                         check=True).stdout
+    root_pub = subprocess.run(["openssl", "x509", "-noout", "-pubkey", "-in", str(home / pki.ROOT_CRT)],
+                              capture_output=True, check=True).stdout
+    assert pub == root_pub
+    assert (home / pki.SEAL_CA_CRT).is_file()
+    assert ("start", True) in pki.calls
+    assert "Datenplatte" in capsys.readouterr().out
+    # Zweites init ändert nichts
+    pki.calls.clear()
+    assert pki.main(["init"]) == 0
+    assert ("start", True) not in pki.calls
+
+
+def test_renew_hypervisor(hypervisor, capsys):
+    """renew-intermediate und renew-seal-ca ohne Ausdruck; rewrap und info ohne ZFS."""
+    pki = hypervisor
+    pki.main(["init"])
+    old = (pki.home / pki.INT_CRT).read_bytes()
+    assert pki.main(["renew-intermediate"]) == 0
+    assert (pki.home / pki.INT_CRT).read_bytes() != old
+    pki.verify_chain(pki.home / pki.ROOT_CRT, pki.home / pki.INT_CRT)
+    seal = (pki.home / pki.SEAL_CA_CRT).read_bytes()
+    assert pki.main(["renew-seal-ca", "--force"]) == 0
+    assert (pki.home / pki.SEAL_CA_CRT).read_bytes() != seal
+    capsys.readouterr()
+    assert pki.main(["rewrap"]) == 0
+    assert "nichts zu tun" in capsys.readouterr().out
+    assert pki.main(["info"]) == 0
+    assert "Datenplatte" in capsys.readouterr().out
+
+
+def test_hypervisor_foreign_root_key(hypervisor, capsys):
+    """Ein untergeschobener Schlüssel (hv-pki besitzt das Home) wird nicht benutzt."""
+    pki = hypervisor
+    pki.main(["init"])
+    subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
+                    "-out", str(pki.home / pki.ROOT_KEY_PLAIN)], check=True, capture_output=True)
+    old = (pki.home / pki.INT_CRT).read_bytes()
+    assert pki.main(["renew-intermediate"]) == 1
+    assert "passt nicht zur vertrauten Root" in capsys.readouterr().err
+    assert (pki.home / pki.INT_CRT).read_bytes() == old
+
+
+def test_zfs_mode_unchanged_without_storage(pki):
+    """Ohne storage.mode (bashclub OS mit ZFS) bleibt alles beim Wiederherstellungsschlüssel."""
+    assert pki.hypervisor_mode() is False
+
+
 def test_export(pki, fake_recovery, tmp_path, capsys):
     pki.main(["init"])
     capsys.readouterr()
