@@ -95,6 +95,16 @@ def test_root_key(tmp_path):
     assert line.startswith("1 ") and "havora-pki rewrap" in line
 
 
+
+def test_root_key_hypervisor(tmp_path):
+    """Modus hypervisor: Schlüssel ohne eigene Verschlüsselung, kein zfs-Aufruf."""
+    certs(tmp_path, 1826)
+    (tmp_path / "root").mkdir()
+    (tmp_path / "root" / "root_ca_key").write_text("x")
+    line = status(tmp_path, HAVORA_PKI_KEY_ID="CCCC-DDDD")["PKI Root-Schlüssel"]
+    assert line.startswith("0 ") and "Datenplatte" in line
+
+
 def seal_ca(home, days, eku="1.3.6.1.5.5.7.3.36", org="Muster GmbH"):
     d = home / "seal"
     d.mkdir(exist_ok=True)

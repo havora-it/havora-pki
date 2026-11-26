@@ -8,7 +8,11 @@
         den Zertifikatsspeicher des Servers. Der Root-Schlüssel liegt nur
         verschlüsselt mit dem Wiederherstellungsschlüssel (ADR 0025) unter
         /srv/hv/pki/root; der Schlüssel kommt wie bei havora recovery print
-        über Clevis bzw. aus --key-file (Installer). Nicht interaktiv; ist die
+        über Clevis bzw. aus --key-file (Installer). Im Modus hypervisor
+        (ADR 0043, kein ZFS) liegt er ohne eigene Verschlüsselung (root,
+        0600) unter /srv/hv/pki/root: Ihn schützt die eine
+        Verschlüsselungsschicht der Datenplatte (Host bzw. LUKS, ADR 0005
+        Nachtrag 2026-11-25). Nicht interaktiv; ist die
         CA schon eingerichtet, ändert init nichts außer der Siegel-Zwischen-CA:
         Fehlt sie (Installation vor 0.10.0) oder ist sie fällig, legt init sie
         an bzw. erneuert sie (wie renew-seal-ca). Den Fingerabdruck der neuen
@@ -22,7 +26,8 @@
         gespeicherte ist.
   havora-pki renew-intermediate [--code-file DATEI|-]
         Neue Zwischen-CA mit der Root signieren; fragt den
-        Wiederherstellungsschlüssel ab (Ausdruck, wie havora unlock --recovery).
+        Wiederherstellungsschlüssel ab (Ausdruck, wie havora unlock --recovery),
+        im Modus hypervisor nicht.
   havora-pki rewrap [--code-file DATEI|-]
         Root-Schlüssel nach einem Schlüsselwechsel (havora recovery
         rotate-key) mit dem heutigen Wiederherstellungsschlüssel neu
@@ -122,6 +127,14 @@ INT_KEY = "ca/secrets/intermediate_ca_key"
 PASSWORD = "ca/secrets/password"
 ROOT_KEY = "root/root_ca_key.enc"
 ROOT_KID = "root/recovery-id"
+# Modus hypervisor (ADR 0043; Entscheidung Thorsten 2026-11-26): kein ZFS,
+# kein Wiederherstellungsschlüssel eines Datasets. Die eine
+# Verschlüsselungsschicht für Daten im Ruhezustand (Host bzw. LUKS, ADR 0005
+# Nachtrag 2026-11-25) schützt auch den Root-Schlüssel; er liegt ohne eigene
+# Verschlüsselung (root, 0600, Verzeichnis 0700 root) neben dem Zertifikat.
+# Wiederherstellung über den Ausdruck der Datenplatte bzw. das Backup des Hosts
+ROOT_KEY_PLAIN = "root/root_ca_key"
+PLAIN_NOTE = "ohne eigene Verschlüsselung, geschützt durch die Verschlüsselung der Datenplatte (Modus hypervisor)"
 # Siegel-Zwischen-CA (Entscheidung Thorsten 2026-11-16, ADR 0027 Abschnitt
 # 10): von der Root signiert, nur EKU Document Signing. Gehört root (step-ca
 # kennt sie nicht); Schlüssel verschlüsselt mit dem Secret pki_password
@@ -383,6 +396,43 @@ def decrypt_root_key(home, recovery_key, out):
     return out
 
 
+def plain_root_key(home=HOME):
+    """Root-Schlüssel ohne eigene Verschlüsselung (Modus hypervisor) vorhanden?"""
+    return safefs.stat(str(home / ROOT_KEY_PLAIN)) is not None
+
+
+def hypervisor_mode(answers=None):
+    """storage.mode: hypervisor in der Antwortdatei (ADR 0043)? Ohne Antwortdatei False."""
+    import yaml
+    try:
+        data = yaml.safe_load(Path(answers or ANSWERS).read_text(encoding="utf-8")) or {}
+    except FileNotFoundError:
+        return False
+    except (OSError, yaml.YAMLError) as e:
+        raise PkiError(f"Antwortdatei {answers or ANSWERS} nicht lesbar: {e}") from e
+    storage = data.get("storage") if isinstance(data, dict) else None
+    return isinstance(storage, dict) and storage.get("mode") == "hypervisor"
+
+
+def load_root_key(home, conf_root, out, key_source):
+    """Root-Schlüssel nach out (tmpfs): ohne eigene Verschlüsselung (Modus hypervisor) bzw.
+    entschlüsselt mit key_source() = (Wiederherstellungsschlüssel, Kennung). Geprüft wird,
+    dass er zur vertrauten Root (conf_root, Pfad) passt: hv-pki besitzt das Home und könnte
+    das Verzeichnis root/ gegen ein eigenes tauschen."""
+    if plain_root_key(home):
+        write(out, safefs.read_bytes(str(home / ROOT_KEY_PLAIN)), 0o600)
+    else:
+        stored_kid = safefs.read_text(str(home / ROOT_KID)).strip()
+        recovery_key, kid = key_source()
+        if kid != stored_kid:
+            raise PkiError(f"Root-Schlüssel ist mit dem Wiederherstellungsschlüssel {stored_kid} verschlüsselt, "
+                           f"heute gilt {kid}: erst havora-pki rewrap")
+        decrypt_root_key(home, recovery_key, out)
+    if public_key(key=Path(out).read_bytes()) != public_key(pem=Path(conf_root).read_bytes()):
+        raise PkiError(f"Root-Schlüssel unter {home / 'root'} passt nicht zur vertrauten Root")
+    return out
+
+
 def cert_info(source):
     """Ablauf, Fingerabdruck (SHA-256), Subject eines Zertifikats (Pfad oder PEM als bytes)."""
     argv = ["openssl", "x509", "-noout", "-enddate", "-subject", "-fingerprint", "-sha256", "-nameopt", "utf8"]
@@ -552,16 +602,11 @@ def ensure_seal_ca(home, conf, key_source, force=False):
     reason = "--force" if force else seal_ca_reason(home, conf, now, password)
     if reason is None:
         return None, None
-    stored_kid = safefs.read_text(str(home / ROOT_KID)).strip()
-    recovery_key, kid = key_source()
-    if kid != stored_kid:
-        raise PkiError(f"Root-Schlüssel ist mit dem Wiederherstellungsschlüssel {stored_kid} verschlüsselt, "
-                       f"heute gilt {kid}: erst havora-pki rewrap")
     tmp = ram_dir()
     try:
-        root_key = decrypt_root_key(home, recovery_key, f"{tmp}/root.key")
         root_crt = f"{tmp}/root.crt"
         write(root_crt, trusted_root(home, conf), 0o600)
+        root_key = load_root_key(home, root_crt, f"{tmp}/root.key", key_source)
         info = install_seal_ca(home, conf, tmp, root_key, root_crt, password)
     finally:
         wipe(tmp)
@@ -749,7 +794,7 @@ def entered_recovery_key(code_file, check=True):
 # --- Befehle ----------------------------------------------------------------
 
 def initialized(home=HOME):
-    return (home / INT_CRT).exists() and (home / ROOT_KEY).exists()
+    return (home / INT_CRT).exists() and ((home / ROOT_KEY).exists() or (home / ROOT_KEY_PLAIN).exists())
 
 
 def normalize(fingerprint):
@@ -890,18 +935,23 @@ def cmd_init(args, home=HOME):
     if not password_file.exists():
         raise PkiError(f"{password_file} fehlt: erst havora apply (Modul pki)")
     password = safefs.read_text(str(password_file)).strip()
-    recovery_key, kid = current_recovery_key(args.key_file)
+    # Modus hypervisor: kein Wiederherstellungsschlüssel (kein ZFS), den
+    # Root-Schlüssel schützt die Verschlüsselung der Datenplatte
+    plain = hypervisor_mode()
+    recovery_key, kid = (None, None) if plain else current_recovery_key(args.key_file)
     uid_gid = owner()
     tmp = ram_dir()
     try:
         root_key, root_crt = make_root(tmp, conf)
         int_crt, int_key = make_intermediate(tmp, conf, root_key, root_crt, password)
-        enc_root = encrypt_root_key(root_key, recovery_key)
         verify_chain(root_crt, f"{tmp}/int.crt")
         root_pem = Path(root_crt).read_bytes()
         safefs.ensure_dir(str(home / "root"), 0o700)
-        write(home / ROOT_KEY, enc_root, 0o600)
-        write(home / ROOT_KID, (kid + "\n").encode(), 0o644)
+        if plain:
+            write(home / ROOT_KEY_PLAIN, Path(root_key).read_bytes(), 0o600)
+        else:
+            write(home / ROOT_KEY, encrypt_root_key(root_key, recovery_key), 0o600)
+            write(home / ROOT_KID, (kid + "\n").encode(), 0o644)
         for d in ("ca", "ca/certs", "ca/secrets", "ca/db", "ca/config"):
             own_dir(home / d, uid_gid, 0o700 if d == "ca/secrets" else None)
         write(home / ROOT_CRT, root_pem, 0o644, uid_gid)
@@ -915,14 +965,14 @@ def cmd_init(args, home=HOME):
     finally:
         wipe(tmp)
     info = cert_info(root_pem)
+    protection = (PLAIN_NOTE if plain else f"verschlüsselt mit Wiederherstellungsschlüssel {kid}")
     log(f"CA eingerichtet: Root {info['fingerprint'][:16]}…, Zwischen-CA und Siegel-Zwischen-CA, Root-Schlüssel "
-        f"verschlüsselt mit Wiederherstellungsschlüssel {kid}")
+        f"{protection}")
     trust(home)
     start(restart=True)
     refresh_page(home, conf)
     print(f"havora-pki: CA eingerichtet. Root-CA SHA-256 {info['fingerprint']}, gültig bis "
-          f"{info['not_after']:%Y-%m-%d}. Root-Schlüssel nur verschlüsselt mit dem Wiederherstellungsschlüssel "
-          f"{kid}. Verteilen: havora-pki export")
+          f"{info['not_after']:%Y-%m-%d}. Root-Schlüssel {protection}. Verteilen: havora-pki export")
     # Die Root ist eben hier entstanden: Fingerabdruck ohne Rückfrage eintragen
     # (ADR 0027 Abschnitt 8). Scheitert das, bleibt die CA eingerichtet
     try:
@@ -984,17 +1034,21 @@ def cmd_renew_intermediate(args, home=HOME):
     if not initialized(home):
         raise PkiError("CA noch nicht eingerichtet: havora-pki init")
     password = safefs.read_text(str(home / PASSWORD)).strip()
-    stored_kid = safefs.read_text(str(home / ROOT_KID)).strip()
-    print(f"Der Root-Schlüssel ist mit dem Wiederherstellungsschlüssel {stored_kid} verschlüsselt.", file=sys.stderr)
-    recovery_key, kid = entered_recovery_key(args.code_file, check=False)
-    if kid != stored_kid:
-        raise PkiError(f"eingegeben: Schlüssel {kid}, gebraucht wird {stored_kid}")
+
+    def entered():
+        stored_kid = safefs.read_text(str(home / ROOT_KID)).strip()
+        print(f"Der Root-Schlüssel ist mit dem Wiederherstellungsschlüssel {stored_kid} verschlüsselt.",
+              file=sys.stderr)
+        recovery_key, kid = entered_recovery_key(args.code_file, check=False)
+        if kid != stored_kid:
+            raise PkiError(f"eingegeben: Schlüssel {kid}, gebraucht wird {stored_kid}")
+        return recovery_key, kid
     uid_gid = owner()
     tmp = ram_dir()
     try:
-        root_key = decrypt_root_key(home, recovery_key, f"{tmp}/root.key")
         root_crt = f"{tmp}/root.crt"
         write(root_crt, trusted_root(home, conf), 0o600)
+        root_key = load_root_key(home, root_crt, f"{tmp}/root.key", entered)
         int_crt, int_key = make_intermediate(tmp, conf, root_key, root_crt, password)
         verify_chain(root_crt, f"{tmp}/int.crt")
         stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
@@ -1042,6 +1096,9 @@ def rewrap(home, old_key, new_key, new_kid):
 
 
 def cmd_rewrap(args, home=HOME):
+    if plain_root_key(home):
+        print(f"havora-pki: Root-Schlüssel {PLAIN_NOTE}, nichts zu tun")
+        return 0
     if not (home / ROOT_KEY).exists():
         print("havora-pki: kein Root-Schlüssel, nichts zu tun")
         return 0
@@ -1219,7 +1276,9 @@ def cmd_info(args, home=HOME):
             print("  " + "\n  ".join(utf8_escapes(line.strip()) for line in ext.splitlines()[1:] if line.strip()))
     else:
         print("Siegel-Zwischen-CA: fehlt (havora apply bzw. havora-pki renew-seal-ca)")
-    if (home / ROOT_KID).exists():
+    if plain_root_key(home):
+        print(f"Root-Schlüssel {PLAIN_NOTE}")
+    elif (home / ROOT_KID).exists():
         print(f"Root-Schlüssel verschlüsselt mit Wiederherstellungsschlüssel {(home / ROOT_KID).read_text().strip()}")
     try:
         seals = json.loads((STATE / SEALS_FILE).read_text())

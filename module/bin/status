@@ -18,7 +18,8 @@ PKI ACME: Verzeichnis von step-ca über 127.0.0.1:9000, Zertifikat gegen die
 eigene Root geprüft.
 PKI Root-Schlüssel: verschlüsselt mit dem heutigen Wiederherstellungs-
 schlüssel (Kennung wie org.havora:key-id an <pool>/hv, ADR 0025); sonst
-WARN bis havora-pki rewrap.
+WARN bis havora-pki rewrap. Im Modus hypervisor (ADR 0043) OK: Den Schlüssel
+ohne eigene Verschlüsselung schützt die Verschlüsselung der Datenplatte.
 
 Umgebung: HAVORA_HOME (Standard /srv/hv/pki), HAVORA_CONFIG (Antwortdatei,
 Standard /var/lib/havora/havora.yaml); für Tests HAVORA_PKI_KEY_ID
@@ -213,6 +214,10 @@ def current_key_id():
 
 
 def root_key():
+    # Modus hypervisor (ADR 0043): ohne eigene Verschlüsselung, die
+    # Verschlüsselung der Datenplatte schützt ihn (havora-pki init)
+    if (HOME / "root/root_ca_key").exists():
+        return OK, "geschützt durch die Verschlüsselung der Datenplatte (Modus hypervisor)"
     kid_file = HOME / "root/recovery-id"
     if not kid_file.exists():
         return None

@@ -64,7 +64,11 @@ lokaler Domain (domain.mode: local).
 Die Root-CA gilt 15 Jahre. Ihr Schlüssel liegt nur verschlüsselt mit dem
 Wiederherstellungsschlüssel des Servers (ADR 0025) unter
 /srv/hv/pki/root/root_ca_key.enc und wird nur zum Erneuern der Zwischen-CA
-gebraucht. Die Zwischen-CA gilt 5 Jahre, trägt Name Constraints auf die
+gebraucht. Im Modus hypervisor (ADR 0043, kein ZFS) gibt es keinen
+Wiederherstellungsschlüssel eines Datasets: Der Schlüssel liegt dort ohne
+eigene Verschlüsselung (root, 0600) unter /srv/hv/pki/root/root_ca_key; ihn
+schützt die eine Verschlüsselungsschicht der Datenplatte (Host bzw. LUKS, ADR
+0005 Nachtrag 2026-11-25), renew-intermediate fragt dann keinen Ausdruck ab. Die Zwischen-CA gilt 5 Jahre, trägt Name Constraints auf die
 Domains des Kunden und interne Adressen und liegt verschlüsselt mit dem
 Secret pki_password bei step-ca.
 .PP
