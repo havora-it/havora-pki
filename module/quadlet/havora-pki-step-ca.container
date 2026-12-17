@@ -11,7 +11,7 @@ After=network-online.target
 ConditionPathExists=%h/ca/certs/intermediate_ca.crt
 
 [Container]
-Image=registry.havora-it.de/havora-pki/step-ca:0.30
+Image=registry.havora-it.de/havora-pki/step-ca:0.31
 ContainerName=havora-pki-step-ca
 Network=host
 # step-ca läuft im Image als step (UID 1000); so gehören ihm die Dateien von hv-pki

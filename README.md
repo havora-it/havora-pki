@@ -7,7 +7,7 @@ Eigene Zertifizierungsstelle für Havora Workspace (ADR 0027 in freehold-docs) a
 | | |
 |---|---|
 | Dienstnutzer | `hv-pki`, Dataset `<pool>/hv/pki` (`/srv/hv/pki`) |
-| Container | `havora-pki-step-ca` (Image `havora-pki/step-ca:0.30`), `Network=host`, nur `127.0.0.1:9000`, read-only, nur `NET_BIND_SERVICE` (Datei-Capability von step-ca) |
+| Container | `havora-pki-step-ca` (Image `havora-pki/step-ca:0.31`), `Network=host`, nur `127.0.0.1:9000`, read-only, nur `NET_BIND_SERVICE` (Datei-Capability von step-ca) |
 | ACME | Provisioner `acme` (Server, 30 Tage; TLS-ALPN-01 über 443 ab 0.7.0, damit Port 80 zu bleiben kann, ADR 0042; HTTP-01 für havora-proxy vor 0.23.0) und `devices` (Geräte, 365 Tage, nur HTTP-01) |
 | Adresse | `ca.<domain>` über havora-proxy, **nur intern** (WireGuard, `access.internal_networks`, Netze von `access.internal_interfaces`, der Server selbst; Baustein `havora-internal` von havora-proxy ≥ 0.24.0), sonst 403 |
 | Seite „Zertifikat einrichten“ | öffentlich als Abschnitt der Startseite `start.<domain>/#zertifikat` (ab 0.5.0, havora-proxy ≥ 0.17.0; `pki.download: public`; `/zertifikat/` leitet dorthin) und `ca.<domain>/zertifikat/` intern; Standard ab 0.9.0: `off` bei Let's Encrypt, `internal` bei `certificates: pki` bzw. lokaler Domain; Abschnitt unten |
