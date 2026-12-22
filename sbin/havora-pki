@@ -85,6 +85,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -968,8 +969,14 @@ def cmd_init(args, home=HOME):
     protection = (PLAIN_NOTE if plain else f"verschlüsselt mit Wiederherstellungsschlüssel {kid}")
     log(f"CA eingerichtet: Root {info['fingerprint'][:16]}…, Zwischen-CA und Siegel-Zwischen-CA, Root-Schlüssel "
         f"{protection}")
-    trust(home)
-    start(restart=True)
+    # step-ca gleichzeitig mit den Neustarts in trust() starten: Beide warten
+    # auf healthy, nacheinander addierte sich das (freehold-core#212)
+    step_ca = threading.Thread(target=start, kwargs={"restart": True})
+    step_ca.start()
+    try:
+        trust(home)
+    finally:
+        step_ca.join()
     refresh_page(home, conf)
     print(f"havora-pki: CA eingerichtet. Root-CA SHA-256 {info['fingerprint']}, gültig bis "
           f"{info['not_after']:%Y-%m-%d}. Root-Schlüssel {protection}. Verteilen: havora-pki export")
@@ -1442,14 +1449,23 @@ def bundle_units(quadlets=QUADLETS):
     return found
 
 
-def restart_bundle_users():
-    """Eingebundene Dateien behalten nach update-ca-certificates den alten Inhalt: neu starten (falls aktiv)."""
-    for uid, unit in bundle_units():
+def restart_bundle_users(quadlets=QUADLETS):
+    """Eingebundene Dateien behalten nach update-ca-certificates den alten Inhalt: neu starten (falls aktiv).
+
+    Je Dienstnutzer ein try-restart mit allen seinen Units, die Nutzer gleichzeitig: Jeder Neustart
+    wartet auf healthy (Notify=healthy); der Reihe nach dauerte das beim ersten apply 200 s
+    (freehold-core#212). Reihenfolgen innerhalb eines Nutzers (After=) beachtet systemd."""
+    by_user = {}
+    for uid, unit in bundle_units(quadlets):
         try:
             name = pwd.getpwuid(int(uid)).pw_name
         except (KeyError, ValueError):
             continue
-        subprocess.run(["systemctl", "--user", "-M", f"{name}@", "try-restart", unit], check=False)
+        by_user.setdefault(name, []).append(unit)
+    running = [subprocess.Popen(["systemctl", "--user", "-M", f"{name}@", "try-restart", *units])
+               for name, units in sorted(by_user.items())]
+    for process in running:
+        process.wait()
 
 
 def start(restart=False):

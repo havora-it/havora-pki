@@ -15,6 +15,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -391,6 +392,58 @@ def test_bundle_units(tmp_path):
         "[Container]\nVolume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro\n")
     (d / "havora-x.container").write_text("[Container]\n# /etc/ssl/certs/ca-certificates.crt\nVolume=/a:/b\n")
     assert cli.bundle_units(tmp_path) == [("1001", "havora-vault-vaultwarden.service")]
+
+
+def test_init_starts_step_ca_while_restarting(pki, fake_recovery, monkeypatch):
+    """step-ca startet gleichzeitig mit den Neustarts der Bundle-Container (beide warten auf healthy)."""
+    started = threading.Event()
+    seen = []
+
+    def start(restart=False):
+        started.set()
+        pki.calls.append(("start", restart))
+
+    def restart_bundle():
+        # Liefe start erst nach trust(), wartete das hier vergeblich
+        seen.append(started.wait(5))
+        pki.calls.append(("restart_bundle",))
+    monkeypatch.setattr(pki, "start", start)
+    monkeypatch.setattr(pki, "restart_bundle_users", restart_bundle)
+    assert pki.main(["init"]) == 0
+    assert seen == [True]
+    assert ("start", True) in pki.calls and ("restart_bundle",) in pki.calls
+
+
+def test_restart_bundle_users_parallel(tmp_path, monkeypatch):
+    cli = load_cli()
+    for uid, units in (("1001", ["havora-vault-vaultwarden"]), ("1002", ["havora-chat-synapse", "havora-chat-mas"]),
+                       ("1003", ["havora-x"])):
+        (tmp_path / uid).mkdir()
+        for unit in units:
+            (tmp_path / uid / f"{unit}.container").write_text(f"[Container]\nVolume={cli.BUNDLE}:{cli.BUNDLE}:ro\n")
+    names = {1001: "hv-vault", 1002: "hv-chat"}
+
+    def getpwuid(uid):
+        if uid not in names:
+            raise KeyError(uid)
+        return type("pw", (), {"pw_name": names[uid]})
+    monkeypatch.setattr(cli.pwd, "getpwuid", getpwuid)
+    events = []
+
+    class Process:
+        def __init__(self, argv):
+            events.append(("start", argv))
+
+        def wait(self):
+            events.append(("wait",))
+    monkeypatch.setattr(cli.subprocess, "Popen", Process)
+    cli.restart_bundle_users(tmp_path)
+    # alle Nutzer erst angestoßen, dann abgewartet; je Nutzer ein Aufruf mit allen Units
+    assert events == [
+        ("start", ["systemctl", "--user", "-M", "hv-chat@", "try-restart",
+                   "havora-chat-mas.service", "havora-chat-synapse.service"]),
+        ("start", ["systemctl", "--user", "-M", "hv-vault@", "try-restart", "havora-vault-vaultwarden.service"]),
+        ("wait",), ("wait",)]
 
 
 def test_trust_idempotent(pki, fake_recovery):
