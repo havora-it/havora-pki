@@ -1,3 +1,14 @@
+havora-pki (0.13.1) unstable; urgency=medium
+
+  * havora-pki trust: Container, die das Zertifikats-Bundle einbinden, je
+    Dienstnutzer mit einem try-restart und alle Nutzer gleichzeitig neu
+    starten statt einzeln nacheinander. Beim ersten apply dauerte der
+    Hook bin/init dadurch 200 s (freehold-core#212).
+  * havora-pki init: step-ca gleichzeitig mit diesen Neustarts starten
+    (wartet ebenfalls auf healthy, zuvor 31 s danach).
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Tue, 22 Dec 2026 23:39:42 +0100
+
 havora-pki (0.13.0) unstable; urgency=medium
 
   * Neue Linie step-ca 0.31 (Image havora-pki/step-ca:0.31, #126). Keine
