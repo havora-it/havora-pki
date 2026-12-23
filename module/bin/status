@@ -5,7 +5,7 @@ Checks ohne Präfix; nur lesend, läuft als root.
 
 PKI Root: wie pki.root_fingerprint in der Antwortdatei (CRIT bei Abweichung,
 WARN ohne Eintrag: festschreiben mit havora-pki pin). Den Wert rendert apply
-nach status.env; steht er nur in einer Ergänzungsdatei (answers.d, z. B. von
+nach status.env; steht er nur in einer individuellen Anpassung (answers.d, z. B. von
 init während apply eingetragen), gilt er schon vor dem nächsten apply.
 PKI Zwischen-CA: Ablauf (WARN 90, CRIT 30 Tage vorher; erneuern mit
 havora-pki renew-intermediate), WARN, solange havora-pki init fehlt.

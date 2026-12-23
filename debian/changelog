@@ -1,3 +1,12 @@
+havora-pki (0.13.2) unstable; urgency=medium
+
+  * Begriff „Ergänzungsdatei“ heißt jetzt „individuelle Anpassung“
+    (Entscheidung H3 vom 22.12.2026, freehold-core#214): Hilfe von
+    havora-pki, Manpage und README. Nur Texte; answers.d/pki.yaml und der
+    Schlüssel supplements sind unverändert.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 23 Dec 2026 07:57:51 +0100
+
 havora-pki (0.13.1) unstable; urgency=medium
 
   * havora-pki trust: Container, die das Zertifikats-Bundle einbinden, je
