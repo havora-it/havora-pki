@@ -47,7 +47,7 @@ secrets:
   # Passwort des Schlüssels der Zwischen-CA (step-ca --password-file)
   - {name: pki_password, type: token}
 healthchecks: [havora-pki-step-ca]
-# Fingerabdruck der Root als Ergänzungsdatei answers.d/pki.yaml neben der
+# Fingerabdruck der Root als individuelle Anpassung answers.d/pki.yaml neben der
 # Antwortdatei (havora-core >= 0.72.0): schreibt havora-pki init nach dem
 # Erzeugen bzw. havora-pki pin nach Bestätigung (ADR 0027, Nachtrag
 # 2026-11-08); ein anderer Wert in der havora.yaml ist ein Konflikt

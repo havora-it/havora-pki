@@ -16,7 +16,7 @@
         CA schon eingerichtet, ändert init nichts außer der Siegel-Zwischen-CA:
         Fehlt sie (Installation vor 0.10.0) oder ist sie fällig, legt init sie
         an bzw. erneuert sie (wie renew-seal-ca). Den Fingerabdruck der neuen
-        Root trägt init selbst in die Ergänzungsdatei answers.d/pki.yaml neben
+        Root trägt init selbst in die individuelle Anpassung answers.d/pki.yaml neben
         der Antwortdatei ein (pki.root_fingerprint, havora answers import).
   havora-pki pin [--yes]
         Für Server, deren Root noch nicht in der Antwortdatei steht: zeigt
@@ -100,7 +100,7 @@ TRUST_DIR = Path(os.environ.get("HAVORA_PKI_TRUST_DIR", "/etc/havora/pki"))
 # Fingerabdruck (SHA-256) der Root, gespeichert bei init (root, außerhalb des
 # Homes von hv-pki): trust und page übernehmen nur diese Root
 FINGERPRINT_FILE = "root.sha256"
-# Antwortdatei (havora-core); daneben answers.d/ mit Ergänzungsdateien
+# Antwortdatei (havora-core); daneben answers.d/ mit individuellen Anpassungen
 # (havora-core >= 0.72.0). init und pin legen den Fingerabdruck der Root als
 # answers.d/pki.yaml ab (module.yaml: supplements), die Antwortdatei selbst
 # bleibt unberührt
@@ -809,7 +809,7 @@ def expected_fingerprint(conf):
 # --- Fingerabdruck in der Antwortdatei (answers.d/pki.yaml) -----------------
 
 def pinned_fingerprints(answers=None):
-    """{Datei: Fingerabdruck} aus der Antwortdatei und den Ergänzungsdateien (pki.root_fingerprint)."""
+    """{Datei: Fingerabdruck} aus der Antwortdatei und den individuellen Anpassungen (pki.root_fingerprint)."""
     import yaml
     answers = Path(answers or ANSWERS)
     paths = [answers]
@@ -844,7 +844,7 @@ def supplement_text(fingerprint):
 
 
 def import_supplement(text):
-    """Ergänzung über havora answers import ablegen: prüft wie validate (Konflikte, Schema), Datei 0600."""
+    """Anpassung über havora answers import ablegen: prüft wie validate (Konflikte, Schema), Datei 0600."""
     try:
         result = subprocess.run([HAVORA, "answers", "import", "-", "--name", SUPPLEMENT_NAME, "-c", str(ANSWERS)],
                                 input=text, text=True, capture_output=True, check=False)

@@ -305,6 +305,6 @@ def test_check_root_contract():
 
 
 def test_supplement_contract():
-    """Fingerabdruck der Root als Ergänzungsdatei (havora-pki init/pin): nur dieser Pfad ist frei."""
+    """Fingerabdruck der Root als individuelle Anpassung (havora-pki init/pin): nur dieser Pfad ist frei."""
     assert META["supplements"] == ["pki.root_fingerprint"]
     assert "root_fingerprint" in SCHEMA["properties"]["pki"]["properties"]

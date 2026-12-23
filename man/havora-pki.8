@@ -93,7 +93,7 @@ Version vor 0.10.0) oder ist sie fällig, legt init sie wie
 .B renew-seal-ca
 an. havora apply ruft init deshalb auch nach dem Upgrade einmal auf.
 Voraussetzung: havora apply mit aktivem Modul pki.
-Den Fingerabdruck der neuen Root trägt init selbst als Ergänzungsdatei
+Den Fingerabdruck der neuen Root trägt init selbst als individuelle Anpassung
 /var/lib/havora/answers.d/pki.yaml neben der Antwortdatei ein
 (pki.root_fingerprint, über
 .BR "havora answers import" ;
@@ -108,7 +108,7 @@ vor havora-pki 0.6.0): zeigt Subject, Fingerabdruck und Ablauf der Root und
 trägt den Fingerabdruck nach Bestätigung (bzw. mit
 .BR \-\-yes )
 in answers.d/pki.yaml ein. Verweigert, wenn in der Antwortdatei bzw. einer
-Ergänzungsdatei schon ein anderer Fingerabdruck steht oder die Root nicht
+individuellen Anpassung schon ein anderer Fingerabdruck steht oder die Root nicht
 die bei init gespeicherte ist (/etc/havora/pki/root.sha256). Danach
 .BR "havora apply" .
 Bewusst kein automatisches Eintragen in apply oder status: Eine
