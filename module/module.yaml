@@ -76,6 +76,11 @@ notices:
     message: >-
       public geht nur mit Zertifikaten von Let's Encrypt: Seite „Zertifikat
       einrichten“ nur intern unter ca.<domain>/zertifikat/ (wie internal)
+# Stufe für Neustarts (ADR 0058, havora-core >= 0.185.0): wann außerhalb des
+# Wartungsfensters neu gestartet werden darf.
+# step-ca: nicht in der Tabelle der ADR, vorerst window
+restart:
+  default: window
 # havora-pki init automatisch beim ersten apply (Entscheidung Thorsten
 # 2026-11-03), solange die Zwischen-CA fehlt; ebenso, solange die
 # Siegel-Zwischen-CA fehlt (ab 0.10.0, Entscheidung Thorsten 2026-11-16):
